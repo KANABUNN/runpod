@@ -3,6 +3,7 @@
 import { ApiError, accept, download, post, refresh } from './api.js';
 import { goToField, paramsOf, readForm, serviceOf } from './forms.js';
 import { openPreview } from './previews.js';
+import { choosePlace, discardEmpty, writeTo } from './saving.js';
 import { service, store, update } from './store.js';
 
 const TOAST_SECONDS = { success: 6, info: 6, error: 12 };
@@ -95,7 +96,9 @@ export function recover(action) {
   return run('ai/recover', { action });
 }
 
-export async function confirmPodStop(acknowledged) {
+// 消えてもよいと確認したファイルを、版と一緒に送る。確認した後に中身が変わっていれば、サーバーが断る
+export async function confirmPodStop(files) {
+  const acknowledged = files.map(({ id, version }) => ({ id, version }));
   if (await run('pod/stop', { acknowledged })) closeDialog();
 }
 
@@ -154,6 +157,16 @@ export async function registerFiles(files) {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+async function during(key, task) {
+  update((s) => s.ui.pending.add(key));
+  try {
+    return await task();
+  } finally {
+    update((s) => s.ui.pending.delete(key));
+  }
+}
+
+// ブラウザーのダウンロードに渡す。保存できたかどうかは、ここからは分からない
 function saveBlob(blob, name) {
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
@@ -163,36 +176,88 @@ function saveBlob(blob, name) {
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
-// 転送 → 受け取り → 完了の通知、の順に進める。
-// 途中で失敗したり画面を閉じたりした場合、ファイルは「未保存」のまま残る
+// 保存先を選ぶ → 転送 → 受け取り → 書き込み → 結果の知らせ、の順に進める。
+// 「手元に保存済み」にするのは、書き終えたことを確かめて知らせ、サーバーが版を照合した後だけ。
+// 途中で失敗したり、画面を閉じたりした場合は、未保存の保護が続く
 export async function saveFiles(ids) {
   const key = `save:${ids.join(',')}`;
-  if (!ids.length || isPending(key)) return;
-  const started = await run('files/export', { files: ids }, { key });
-  if (!started) return;
-  update((s) => s.ui.pending.add(key));
-  try {
-    const { transfer } = started.data;
-    const { instance } = started.state;
-    for (;;) {
-      const now = store.server.transfers.find((t) => t.id === transfer);
-      if (store.server.instance !== instance) return;
-      if (!now && store.server.known) {
-        report('ファイルの受け取りを確認できませんでした。もう一度保存してください。');
-        return;
-      }
-      if (now?.ready && store.server.known) break;
-      await sleep(150);
+  if (!ids.length || isPending(key) || isPending('choose-place')) return;
+  const names = store.server.files.filter((f) => ids.includes(f.id)).map((f) => f.name);
+  const name = names.length === 1 ? names[0] : bundleName();
+  await during(key, async () => {
+    const { handle, cancelled } = await during('choose-place', () => choosePlace(name));
+    if (cancelled) {
+      // 確認画面を開いている間は、お知らせが裏に隠れるので出さない
+      if (!store.ui.dialog) toast('info', '保存を取り消しました。');
+      return;
     }
-    const names = store.server.files.filter((f) => ids.includes(f.id)).map((f) => f.name);
+    await exportTo(handle, name, ids);
+  });
+}
+
+// 前と同じ場所を選ぶと、ブラウザーはその時点で前の控えを空にする
+const OLD_COPY = '前と同じ場所を選んだ場合、前に保存したファイルは残っていません。';
+const savedOne = (ids) => store.server.files.find((f) => ids.includes(f.id) && f.evacuation === 'saved');
+
+async function exportTo(handle, name, ids) {
+  const again = Boolean(savedOne(ids));
+  const started = await run('files/export', { files: ids }, { key: `export:${ids.join(',')}` });
+  if (!started) {
+    if (handle) {
+      await discardEmpty(handle);
+      distrustCopies(ids);
+    }
+    return;
+  }
+  const { transfer } = started.data;
+  try {
+    await untilReady(transfer, started.state.instance);
     const blob = await download(`files/export?id=${encodeURIComponent(transfer)}&download`);
-    saveBlob(blob, names.length === 1 ? names[0] : bundleName());
-    await run('files/saved', { transfer }, { key: `saved:${transfer}` });
+    if (handle) await writeTo(handle, blob);
+    else saveBlob(blob, name);
   } catch (error) {
     if (!(error instanceof ApiError)) throw error;
-    report(`${error.message}ファイルは未保存のままです。`);
-  } finally {
-    update((s) => s.ui.pending.delete(key));
+    if (handle) await discardEmpty(handle);
+    // 初期化や期限切れで、サーバーがもう待っていなければ知らせない
+    if (store.server.transfers.some((t) => t.id === transfer)) {
+      await run('files/failed', { transfer }, { quiet: true, key: `result:${transfer}` });
+    }
+    const now = again ? `「未保存」に戻しました。${handle ? OLD_COPY : ''}` : 'ファイルは未保存のままです。';
+    report(error.code === 'RESET' ? error.message : `${error.message}${now}`);
+    return;
+  }
+  const result = handle ? 'files/saved' : 'files/unconfirmed';
+  if (!(await run(result, { transfer }, { quiet: true, key: `result:${transfer}` }))) {
+    const done = handle ? '保存先への書き込みは終わりましたが' : 'ブラウザーのダウンロードには渡しましたが';
+    report(`${done}、管理画面に記録できませんでした。「ファイル」の画面で、いまの状態を確かめてください。`);
+  }
+}
+
+// 転送を始められれば、サーバーが前の「保存済み」を取り消す。始められなかったときは、
+// 操作できるようになり次第、ここから「未保存」に戻す
+async function distrustCopies(ids) {
+  const { instance } = store.server;
+  if (!savedOne(ids)) return;
+  report(`${OLD_COPY}「未保存」に戻すので、もう一度保存してください。`);
+  while (store.server.instance === instance && savedOne(ids)) {
+    const { id } = savedOne(ids);
+    if (!store.server.pod.blocked_reason) {
+      await run('files/evacuation', { file: id, needed: true }, { quiet: true, key: `needed:${id}` });
+    }
+    await sleep(500);
+  }
+}
+
+async function untilReady(transfer, instance) {
+  for (;;) {
+    const { server } = store;
+    if (server.instance !== instance) {
+      throw new ApiError('RESET', '管理画面が最初の状態に戻ったため、保存を中断しました。');
+    }
+    const now = server.transfers.find((t) => t.id === transfer);
+    if (server.known && !now) throw new ApiError('EXPIRED', 'ファイルを受け取れませんでした。');
+    if (server.known && now.ready) return;
+    await sleep(150);
   }
 }
 

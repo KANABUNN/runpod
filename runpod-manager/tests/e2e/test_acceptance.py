@@ -1,5 +1,6 @@
 """合格条件 T01〜T08 と、依頼書第2節の6つの場面を、実際のChromeで確かめる。"""
 
+import io
 import json
 import subprocess
 import sys
@@ -229,6 +230,7 @@ class T06Idle(BrowserTest):
     def test_holds_notice_cancel_and_stop(self) -> None:
         """T06：処理中・未保存・状態不明では保留。通常待機では予告が出て、取消も模擬停止もできる"""
         screen = self.screen
+        screen.choose_places()
         screen.prepare("T06")
         # 処理中
         screen.open("ai/image")
@@ -250,9 +252,9 @@ class T06Idle(BrowserTest):
         screen.act("save-file")
         screen.see("手元に保存済み", ".results")
         self.assertEqual(self.phase(), "counting")
+        screen.go("ホーム")  # 画面を移るのも操作に数えるので、時計を進める前に済ませる
         screen.act("disconnect")
         screen.act("advance-notice")
-        screen.go("ホーム")
         screen.see("期限を過ぎましたが、停止していません。")
         self.assertIn("Podの状態を確認できません", screen.text(".hold-list"))
         self.assertIn("状態不明", screen.text(".status-pod"))
@@ -280,15 +282,13 @@ class T06Idle(BrowserTest):
 
 
 class FileTest(BrowserTest):
-    """日本語の名前のファイルを選び、結果を手元のフォルダーへ保存する試験。"""
+    """日本語の名前のファイルを選び、結果を手元へ保存する試験。"""
 
     MARK = "この中身は送信されないはずです"
 
     def setUp(self) -> None:
         super().setUp()
-        self.downloads = self.folder / self._testMethodName
-        self.downloads.mkdir()
-        self.screen.page.downloads_to(self.downloads)
+        self.screen.choose_places()
 
     def _finish(self) -> None:
         sent = [r.get("postData", "") for r in self.screen.requests if r["method"] == "POST"]
@@ -303,13 +303,13 @@ class FileTest(BrowserTest):
         path.write_bytes(data + self.MARK.encode("utf-8"))
         return path
 
-    def wait_download(self, suffix: str) -> Path:
-        for _ in range(100):
-            done = [p for p in self.downloads.iterdir() if p.suffix == suffix]
-            if done and done[0].stat().st_size:
-                return done[0]
-            time.sleep(0.05)
-        raise AssertionError(f"{suffix} が保存されません：{list(self.downloads.iterdir())}")
+    def save(self, within: str, suffix: str) -> bytes:
+        """「手元に保存」を押し、「手元に保存済み」になった時点で、保存先にある中身を返す。"""
+        self.screen.act("save-file")
+        self.screen.see("手元に保存済み", within)
+        [(name, data)] = self.screen.saved_files.items()
+        self.assertTrue(name.endswith(suffix), name)
+        return data
 
     def start(self, service: str) -> None:
         """その用途の画面から起動する。別のAIが動いていれば確認して切り替える。"""
@@ -336,9 +336,7 @@ class T07ChatAndVoice(FileTest):
         screen.see("会話AI デモ結果", ".messages")
         screen.see("定型文です。", ".messages")
         self.assertIn(photo.name, screen.text(".messages"))
-        screen.act("save-file")
-        screen.see("手元に保存済み", ".chat-history")
-        self.assertIn("架空のデータです", self.wait_download(".md").read_text(encoding="utf-8"))
+        self.assertIn("架空のデータです", self.save(".chat-history", ".md").decode("utf-8"))
 
     def test_voice(self) -> None:
         """T07：音声読み上げ。本文・声質・話し方を選び、音声を再生・保存できる"""
@@ -351,8 +349,7 @@ class T07ChatAndVoice(FileTest):
         screen.see("デモ結果 読み上げ「本日はお越しいただき", ".results", timeout=20)
         page.wait("document.querySelector('.results audio').readyState >= 1")
         self.assertGreater(page.evaluate("document.querySelector('.results audio').duration"), 1)
-        screen.act("save-file")
-        self.assertTrue(self.wait_download(".wav").read_bytes().startswith(b"RIFF"))
+        self.assertTrue(self.save(".results", ".wav").startswith(b"RIFF"))
 
 
 # 画像が現れた瞬間（読み込み前）と読み込み後の、下にあるボタンの位置を記録する
@@ -404,7 +401,9 @@ class T07Image(FileTest):
         screen.see("議事録（最終版）.docx", ".files")
         screen.act("save-unsaved")
         page.wait("document.querySelector('[data-act=\"save-unsaved\"]').innerText.includes('0件')")
-        with zipfile.ZipFile(self.wait_download(".zip")) as archive:
+        [(bundle, data)] = screen.saved_files.items()
+        self.assertTrue(bundle.endswith(".zip"), bundle)
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
             names = archive.namelist()
         self.assertEqual(len(names), 2)
         self.assertTrue(all(name.startswith("デモ結果_") for name in names), names)
@@ -420,8 +419,7 @@ class T07MusicAndScore(FileTest):
         screen.type("#music-lyrics", "おはよう　ひかりのなかを")
         screen.act("submit-music")
         screen.see("デモ結果 楽曲「朝の散歩に合う曲」", ".results", timeout=25)
-        screen.act("save-file")
-        self.assertTrue(self.wait_download(".wav").read_bytes().startswith(b"RIFF"))
+        self.assertTrue(self.save(".results", ".wav").startswith(b"RIFF"))
 
     def test_score(self) -> None:
         """T07：採譜。日本語の名前の音声を選び、譜面を表示・保存できる"""
@@ -433,8 +431,7 @@ class T07MusicAndScore(FileTest):
         screen.act("submit-score")
         screen.see(f"デモ結果 採譜「{sound.name}」", ".results", timeout=20)
         self.assertGreater(page.evaluate("document.querySelectorAll('.score svg ellipse').length"), 20)
-        screen.act("save-file")
-        self.assertIn("score-partwise", self.wait_download(".musicxml").read_text(encoding="utf-8"))
+        self.assertIn("score-partwise", self.save(".results", ".musicxml").decode("utf-8"))
 
 
 class T07Logs(BrowserTest):
@@ -489,7 +486,7 @@ class Scenes(BrowserTest):
         # 5. 保存して、AIを終了
         screen.button("画像生成画面を開く")
         screen.see("デモ結果 画像生成「湖と山並み」", ".results", timeout=25)
-        page.downloads_to(self.folder)
+        screen.choose_places()
         screen.act("save-file")
         screen.see("手元に保存済み", ".results")
         screen.go("ホーム")

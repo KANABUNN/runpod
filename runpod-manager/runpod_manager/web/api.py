@@ -8,7 +8,7 @@ from collections.abc import Callable
 from typing import Any
 
 from .. import __version__
-from ..backend.base import FileContent, MonitorUnavailable, NotFound
+from ..backend.base import FileContent, MonitorUnavailable, NotFound, SaveResult
 from ..backend.simulated.backend import Fault
 from ..core.catalog import SPECS
 from ..core.forms import InvalidInput
@@ -42,6 +42,8 @@ class Api:
             "files/register": self._file_register,
             "files/export": self._file_export,
             "files/saved": self._file_saved,
+            "files/unconfirmed": self._file_unconfirmed,
+            "files/failed": self._file_failed,
             "files/evacuation": self._file_evacuation,
             "idle/extend": self._idle_extend,
             "idle/cancel": self._idle_cancel,
@@ -201,7 +203,7 @@ class Api:
 
     def _pod_stop(self, p: Payload) -> Outcome:
         _only(p, "acknowledged")
-        return self.manager.stop_pod(_ids(p, "acknowledged"))
+        return self.manager.stop_pod(_versions(p, "acknowledged"))
 
     def _pod_recheck(self, p: Payload) -> Outcome:
         _only(p)
@@ -219,8 +221,19 @@ class Api:
         return self.manager.begin_export(_ids(p, "files"))
 
     def _file_saved(self, p: Payload) -> Outcome:
+        """保存先に書き終えたことを、画面が確かめた。"""
+        return self._file_result(p, SaveResult.WRITTEN)
+
+    def _file_unconfirmed(self, p: Payload) -> Outcome:
+        """ブラウザーのダウンロードに渡した。書き終えたかどうかは、画面からは分からない。"""
+        return self._file_result(p, SaveResult.UNCONFIRMED)
+
+    def _file_failed(self, p: Payload) -> Outcome:
+        return self._file_result(p, SaveResult.FAILED)
+
+    def _file_result(self, p: Payload, result: SaveResult) -> Outcome:
         _only(p, "transfer")
-        return self.manager.finish_export(_text(p, "transfer", 64))
+        return self.manager.finish_export(_text(p, "transfer", 64), result)
 
     def _file_evacuation(self, p: Payload) -> Outcome:
         _only(p, "file", "needed")
@@ -336,6 +349,20 @@ def _text(payload: Payload, key: str, limit: int) -> str:
     if not isinstance(value, str) or not value or len(value) > limit:
         raise InvalidInput(f"{key} の指定が正しくありません。")
     return value
+
+
+def _versions(payload: Payload, key: str) -> list[tuple[str, int]]:
+    """ファイルのIDと版の組の一覧。"""
+    value = payload.get(key)
+    if (
+        not isinstance(value, list)
+        or len(value) > 500
+        or not all(isinstance(item, dict) and set(item) == {"id", "version"} for item in value)
+        or not all(isinstance(item["id"], str) and len(item["id"]) <= 64 for item in value)
+        or not all(type(item["version"]) is int for item in value)
+    ):
+        raise InvalidInput(f"{key} の指定が正しくありません。")
+    return [(item["id"], item["version"]) for item in value]
 
 
 def _ids(payload: Payload, key: str) -> list[str]:

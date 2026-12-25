@@ -1011,6 +1011,12 @@ input[type="checkbox"]:not([role="switch"]) {
   gap: 2px 10px;
 }
 
+/* 囲みと同じ地色なので、輪郭を付けて見分けやすくする */
+.unsaved-list .badge {
+  align-self: center;
+  border-color: var(--warn-line);
+}
+
 @media (width < 768px) {
   .dialog-head {
     padding: 18px 16px 8px;
@@ -1022,6 +1028,11 @@ input[type="checkbox"]:not([role="switch"]) {
 
   .dialog-actions {
     padding: 12px 16px 16px;
+  }
+
+  /* 名前が2行に折り返しても、2件までは送らずに見える */
+  .unsaved-list {
+    max-height: 172px;
   }
 
   .dialog-actions .button {

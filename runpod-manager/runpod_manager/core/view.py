@@ -271,6 +271,8 @@ def _file(f: FileReading) -> dict[str, Any]:
         "size_bytes": f.size_bytes,
         "created_at": _time(f.created_at),
         "evacuation": f.evacuation.value,
+        # 停止の確認で、どの内容を確かめたのかを送り返すために使う
+        "version": f.version,
         "service": f.service,
         "title": f.title,
         "media": f.media,

@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 
+from ..backend.base import SaveResult
 from ..backend.simulated.backend import Fault
 from ..core.catalog import ai_name
 from ..core.idle import IdlePhase
@@ -25,6 +26,7 @@ PRESET_LABELS = {
     "image_busy": "画像を処理中（完了させない）",
     "reserved": "切替を予約中",
     "unsaved": "未保存の成果物あり",
+    "unconfirmed": "保存未確認の成果物あり",
     "not_installed": "未導入のAIあり",
     "vram_error": "VRAM解放の失敗",
     "start_error": "起動の失敗",
@@ -49,6 +51,7 @@ class DemoTools:
             "image_busy": self._image_busy,
             "reserved": self._reserved,
             "unsaved": self._unsaved,
+            "unconfirmed": self._unconfirmed,
             "not_installed": self._not_installed,
             "vram_error": self._vram_error,
             "start_error": self._start_error,
@@ -214,6 +217,17 @@ class DemoTools:
         self._start("image")
         self._submit_image()
         self.runtime.advance_operations(20)
+
+    def _unconfirmed(self) -> None:
+        """保存先への書き込みを確かめられないブラウザーで、1件を保存した後の状態。"""
+        self._unsaved()
+        manager = self.runtime.manager
+        files = [f.id for f in manager.unsaved_files()]
+        transfer = manager.begin_export(files).data["transfer"]
+        self.runtime.advance_operations(2)
+        self.runtime.backend.read_export(transfer)
+        manager.tick()
+        manager.finish_export(transfer, SaveResult.UNCONFIRMED)
 
     def _not_installed(self) -> None:
         for service_id in ("music", "score"):

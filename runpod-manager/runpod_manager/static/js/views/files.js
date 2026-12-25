@@ -71,10 +71,12 @@ const savable = (file) => file.kind === 'output' || file.kind === 'conversation'
 
 function TempArea({ files }) {
   const { selected } = store.ui;
-  const { unsaved } = store.server;
   const outputs = files.filter(savable);
   const chosen = outputs.filter((file) => selected.has(file.id)).map((file) => file.id);
+  const unsaved = outputs.filter((file) => file.evacuation === 'unsaved').map((file) => file.id);
   const locked = !isKnown() || Boolean(store.server.pod.blocked_reason);
+  // 転送中のものは重ねて保存できない。保存先を選んだ後に断らないよう、先に押せなくしておく
+  const moving = (ids) => outputs.some((file) => ids.includes(file.id) && transferOf(file));
   const toggle = (ids, on) =>
     update((s) => ids.forEach((id) => (on ? s.ui.selected.add(id) : s.ui.selected.delete(id))));
   return h(
@@ -98,7 +100,7 @@ function TempArea({ files }) {
         Button,
         {
           icon: 'save',
-          disabled: locked || !chosen.length,
+          disabled: locked || !chosen.length || moving(chosen),
           busy: isPending(`save:${chosen.join(',')}`),
           onclick: () => saveFiles(chosen),
           'data-act': 'save-selected',
@@ -109,7 +111,7 @@ function TempArea({ files }) {
         Button,
         {
           icon: 'save',
-          disabled: locked || !unsaved.length,
+          disabled: locked || !unsaved.length || moving(unsaved),
           busy: isPending(`save:${unsaved.join(',')}`),
           onclick: () => saveFiles(unsaved),
           'data-act': 'save-unsaved',
@@ -118,6 +120,14 @@ function TempArea({ files }) {
       ),
     ),
     h(PrivacyNote),
+    files.some((file) => file.evacuation === 'unconfirmed')
+      ? h(
+          Note,
+          { icon: 'question', tone: 'warn' },
+          '「保存未確認」は、ブラウザーへ渡したものの、書き終えたことを確かめられなかったファイルです。',
+          '保存先で中身を確かめ、残っていれば「保存不要にする」を選んでください。それまでは未保存と同じように、自動停止を保留します。',
+        )
+      : null,
     files.length
       ? h(FileTable, {
           caption: '一時領域のファイル',
@@ -229,7 +239,7 @@ function FileRow({ key, file, selection, locked }) {
 // 残さなくてよい成果物は、停止前の警告と自動停止の保留から外せる
 function NeededButton({ file, locked }) {
   if (file.evacuation === 'saved') return null;
-  const needed = file.evacuation === 'unsaved';
+  const needed = file.evacuation !== 'not_needed';
   return h(
     Button,
     {

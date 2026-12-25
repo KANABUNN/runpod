@@ -12,6 +12,8 @@ const contentUrl = (file) => `api/files/content?id=${encodeURIComponent(file.id)
 
 const EVACUATION = {
   unsaved: ['warn', 'alert', '未保存'],
+  // 渡したが、書き終えたことを確かめられない。未保存と同じように、停止前の警告と自動停止の保留の対象にする
+  unconfirmed: ['warn', 'question', '保存未確認'],
   saved: ['ready', 'check', '手元に保存済み'],
   not_needed: ['off', 'skip', '保存不要'],
   local_original: ['off', 'info', '元ファイルは手元'],
@@ -39,7 +41,7 @@ export function SaveButton({ file, variant = 'plain' }) {
       onclick: () => saveFiles([file.id]),
       'data-act': 'save-file',
     },
-    file.evacuation === 'saved' ? 'もう一度保存' : '手元に保存',
+    file.evacuation === 'saved' || file.evacuation === 'unconfirmed' ? 'もう一度保存' : '手元に保存',
   );
 }
 

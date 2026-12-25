@@ -322,10 +322,64 @@ def phone_left_out(camera: Camera, folder: Path) -> None:
     camera.shoot("48-phone-left-out")
 
 
+# --- 保存の判定：確かめられなかった保存と、保存や確認の間の更新 ----------------------
+
+
+def talk(camera: Camera, message: str) -> None:
+    params = {"message": message, "images": []}
+    camera.server.post("jobs/submit", service="chat", params=params, request_id=message)
+    camera.caught_up(camera.server.post("demo/advance", seconds=5)["state"])
+
+
+def unconfirmed_and_unsaved(camera: Camera, route: str = "") -> None:
+    """画像は「保存未確認」、会話履歴は「未保存」で、会話を続けられる状態にして開く。"""
+    camera.prepared("unconfirmed")
+    camera.server.post("ai/start", service="chat", confirm_stop="image")
+    camera.server.post("demo/advance", seconds=12)
+    talk(camera, "写真の整理の仕方を教えてください。")
+    camera.open(route)
+    camera.quiet()
+
+
+def change_after_confirming(camera: Camera) -> None:
+    """停止の確認にチェックを入れたあとで、会話が増える。"""
+    camera.act("stop-pod")
+    camera.click('dialog input[type="checkbox"]')
+    talk(camera, "枚数が多いときの分け方も教えてください。")
+    camera.see("確認した後に、未保存の成果物が変わりました。", "dialog")
+
+
+def saving(camera: Camera, _: Path) -> None:
+    unconfirmed_and_unsaved(camera, "files")
+    camera.shoot("49-unconfirmed-files", whole=True)
+
+    camera.go("ホーム")
+    change_after_confirming(camera)
+    camera.shoot("50-stop-dialog-changed")
+
+    # 2件をまとめて保存している間に、会話だけが増える
+    camera.button("戻る")
+    camera.go("ファイル")
+    files = camera.state["unsaved"]
+    transfer = camera.server.post("files/export", files=files)["data"]["transfer"]
+    camera.server.post("demo/advance", seconds=2)
+    camera.server.read(f"files/export?id={transfer}")
+    talk(camera, "ありがとうございます。")
+    camera.server.post("files/saved", transfer=transfer)
+    camera.see("保存している間に更新されました", ".toasts")
+    camera.shoot("51-updated-while-saving", whole=True)
+
+
+def phone_saving(camera: Camera, _: Path) -> None:
+    unconfirmed_and_unsaved(camera)
+    change_after_confirming(camera)
+    camera.shoot("52-phone-stop-dialog-changed")
+
+
 SCENES = (
     switching, failures, stopping, working, phone,
     words, pictures, sounds, changes, dark, phone_detail,
-    left_out, phone_left_out,
+    left_out, phone_left_out, saving, phone_saving,
 )  # fmt: skip
 
 
@@ -333,7 +387,7 @@ def take(scene: Callable[[Camera, Path], None]) -> None:
     server = AppServer()
     try:
         with Chrome() as chrome, tempfile.TemporaryDirectory() as folder:
-            kind = PhoneCamera if scene in (phone, phone_detail, phone_left_out) else Camera
+            kind = PhoneCamera if scene.__name__.startswith("phone") else Camera
             camera = kind(chrome.new_page(), server)
             camera.resize(*camera.size)
             camera.open()

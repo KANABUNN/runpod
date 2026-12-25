@@ -44,8 +44,10 @@ export const post = (name, payload) =>
 
 export async function download(path) {
   const response = await request(path);
-  if (!response.ok) throw new ApiError('DOWNLOAD', 'ファイルを受け取れませんでした。');
-  return response.blob();
+  // 途中で切れた場合も、受け取れなかったものとして扱う
+  const blob = response.ok ? await response.blob().catch(() => null) : null;
+  if (!blob) throw new ApiError('DOWNLOAD', 'ファイルを受け取れませんでした。');
+  return blob;
 }
 
 let failures = 0;

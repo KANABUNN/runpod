@@ -36,13 +36,14 @@ BROWSER_MODULES = (
     "tests.e2e.test_details",
     "tests.e2e.test_theme",
     "tests.e2e.test_attachments",
+    "tests.e2e.test_saving",
 )
 # 大半は模擬処理の待ち時間なので、CPUの半分まで、最大8件を並行させる
 PARALLEL = max(2, min(8, (os.cpu_count() or 4) // 2))
 # 長くかかるものから始めると、最後に1件だけを待つ時間がなくなり、全体が早く終わる
 LONGEST = (
     "Scenes", "T07Image", "T07MusicAndScore", "T11Sending", "T04Failures", "T07ChatAndVoice", "PreviewCleanup",
-    "T03Reservation",
+    "T03Reservation", "NotWritten", "WithoutPicker",
 )  # fmt: skip
 # 番号を付けた試験を載せる表。番号の頭、見出し、説明
 TABLES = (
@@ -57,6 +58,15 @@ TABLES = (
         "レビュー",
         "第2回レビューの修正候補",
         "1は添付できなかった画像の案内、2は不要になったプレビューの解放、3は自動配色の説明です。",
+    ),
+    (
+        "保存",
+        "「手元に保存済み」の判定",
+        "01は再現試験、02は正常保存、03は保存取り消し、04は書き込み失敗、05は保存中の履歴更新、"
+        "06はZIP内の一部だけ更新、07は最新の履歴を再保存、08は手動停止、09はアイドル停止、"
+        "10は確かめられない経路・通信断・タブを閉じた場合、11は「保存不要」などの従来の選択です。"
+        "画面を出さないChromeではOSの保存ダイアログを開けないため、「画面」の試験では保存先を選ぶところだけを"
+        "差し替え、ブラウザーの中の保存領域へ書き込んでいます。",
     ),
 )
 MARK = "@@result "
@@ -176,8 +186,8 @@ def run_group(name: str) -> list[Row]:
 
 
 def number_of(row: Row) -> str | None:
-    """説明の先頭に書いた、合格条件やレビューの番号。"""
-    found = re.match(r"(T\d\d|レビュー\d)：", row["title"])
+    """説明の先頭に書いた、合格条件やレビューなどの番号。"""
+    found = re.match(r"(T\d\d|レビュー\d|保存\d\d)：", row["title"])
     return found.group(1) if found else None
 
 

@@ -78,7 +78,9 @@ const closeMenu = () => document.getElementById('theme-menu').hidePopover();
 export function Navigation() {
   const { page } = store.ui.route;
   const problems = store.server?.failures.length ?? 0;
+  const files = store.server?.files ?? [];
   const unsaved = store.server?.unsaved.length ?? 0;
+  const unconfirmed = files.some((file) => file.evacuation === 'unconfirmed');
   return nav(
     { class: 'nav', 'aria-label': '画面の切り替え' },
     div(
@@ -91,7 +93,7 @@ export function Navigation() {
       PAGES.map((item) => {
         const current = page === item.page || (page === 'service' && item.page === 'ai');
         const count = { logs: problems, files: unsaved }[item.page] ?? 0;
-        const note = { logs: '対処が必要', files: '未保存' }[item.page];
+        const note = { logs: '対処が必要', files: unconfirmed ? '未保存・保存未確認' : '未保存' }[item.page];
         return li(
           { key: item.page },
           a(

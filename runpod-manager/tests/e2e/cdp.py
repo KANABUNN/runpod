@@ -161,15 +161,19 @@ class Chrome:
         )
         try:
             self._port = self._wait_for_port()
-        except ChromeUnavailable:
-            self.close()
+        except BaseException:
+            self.close()  # 何で止まっても、起動したChromeを残さない
             raise
 
     def _wait_for_port(self) -> int:
         file = Path(self._profile) / "DevToolsActivePort"
         end = time.monotonic() + START_SECONDS
         while time.monotonic() < end:
-            if file.is_file() and (lines := file.read_text().splitlines()):
+            try:
+                lines = file.read_text().splitlines()
+            except (FileNotFoundError, PermissionError):
+                lines = []  # まだない。Windowsでは、Chromeが書いている間も開けない
+            if lines:
                 return int(lines[0])
             if (code := self._process.poll()) is not None:
                 raise ChromeUnavailable(f"Chromeが起動の途中で終了しました（終了コード {code}）。")

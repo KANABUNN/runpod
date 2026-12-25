@@ -6,6 +6,7 @@
 
 import io
 import math
+import secrets
 import zipfile
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -31,6 +32,7 @@ from ..base import (
     PodInfo,
     PodPhase,
     PodReading,
+    SaveResult,
     ServiceReading,
     StorageReading,
     TransferReading,
@@ -58,7 +60,7 @@ FREE_QUOTA_GB = 100.0
 OTHER_VOLUMES_GB = 3.1
 POD_STOP_SECONDS = 3.0
 TRANSFER_SECONDS = 1.6
-# 画面が受け取りに来ない転送は取り下げ、ファイルを未保存のまま残す
+# 保存の結果が届かない転送は取り下げる。ファイルは「保存済み」にしない
 TRANSFER_EXPIRES_SECONDS = 30.0
 
 
@@ -178,6 +180,9 @@ class _Transfer:
     file_ids: tuple[str, ...]
     remaining: float
     expires_in: float = TRANSFER_EXPIRES_SECONDS
+    # 画面へ渡した中身と、そのときの各ファイルの版。渡すまでは空
+    content: FileContent | None = field(default=None, repr=False)
+    versions: dict[str, int] = field(default_factory=dict)
 
     @property
     def ready(self) -> bool:
@@ -200,6 +205,7 @@ class _File:
     preview: dict[str, Any] | None = None
     job: str | None = None
     data: bytes | None = field(default=None, repr=False)
+    version: int = 1
 
 
 class SimulatedBackend:
@@ -259,7 +265,11 @@ class SimulatedBackend:
             jobs=tuple(self._read_job(job) for job in self._jobs),
             transfers=tuple(
                 TransferReading(
-                    t.id, t.file_ids, t.ready, 1.0 - t.remaining / TRANSFER_SECONDS
+                    id=t.id,
+                    file_ids=t.file_ids,
+                    ready=t.ready,
+                    progress=1.0 - t.remaining / TRANSFER_SECONDS,
+                    fetched=t.content is not None,
                 )
                 for t in self._transfers.values()
             ),
@@ -342,6 +352,7 @@ class SimulatedBackend:
             media=f.media,
             preview=f.preview,
             job=f.job,
+            version=f.version,
         )
 
     def _persistent_files(self) -> tuple[FileReading, ...]:
@@ -562,17 +573,31 @@ class SimulatedBackend:
         for file_id in file_ids:
             if file_id not in self._files:
                 raise NotFound(file_id)
-        transfer_id = self._next_id("transfer")
+        for file_id in file_ids:
+            # 前と同じ場所を選ぶと、ブラウザーは新しい中身を書く前に、古い控えを空にする。
+            # 前の「保存済み」はもう当てにできないので、書き終えるまでは未保存として扱う
+            self._files[file_id].evacuation = Evacuation.UNSAVED
+        # 連番にすると、デモを初期化した後に同じ番号が現れ、前の保存の知らせを取り違える
+        transfer_id = f"transfer-{secrets.token_hex(8)}"
         self._transfers[transfer_id] = _Transfer(transfer_id, file_ids, TRANSFER_SECONDS)
         return transfer_id
 
-    def finish_export(self, transfer_id: str) -> tuple[str, ...]:
+    def finish_export(self, transfer_id: str, result: SaveResult) -> tuple[str, ...]:
         transfer = self._find_transfer(transfer_id)
         del self._transfers[transfer_id]
-        for file_id in transfer.file_ids:
-            if file_id in self._files:
-                self._files[file_id].evacuation = Evacuation.SAVED
-        return transfer.file_ids
+        same = tuple(
+            file_id
+            for file_id, version in transfer.versions.items()
+            if file_id in self._files and self._files[file_id].version == version
+        )
+        for file_id in same:
+            file = self._files[file_id]
+            if result is SaveResult.WRITTEN:
+                file.evacuation = Evacuation.SAVED
+            elif result is SaveResult.UNCONFIRMED and file.evacuation is Evacuation.UNSAVED:
+                # 保存の途中で「保存不要」にしたものは、その選択を残す
+                file.evacuation = Evacuation.UNCONFIRMED
+        return same
 
     def set_evacuation_needed(self, file_id: str, needed: bool) -> None:
         if file_id not in self._files:
@@ -588,14 +613,24 @@ class SimulatedBackend:
         return FileContent(f.name, MIME["." + f.name.rsplit(".", 1)[-1]], f.data)
 
     def read_export(self, transfer_id: str) -> FileContent:
+        """画面へ渡す中身。初めて渡すときに版と一緒に固定し、読み直しにも同じものを返す。"""
         transfer = self._find_transfer(transfer_id)
         if not transfer.ready:
             raise NotFound(transfer_id)
-        if len(transfer.file_ids) == 1:
-            return self.read_file(transfer.file_ids[0])
+        if transfer.content is None:
+            transfer.content = self._pack(transfer.file_ids)
+            transfer.versions = {
+                file_id: self._files[file_id].version for file_id in transfer.file_ids
+            }
+        return transfer.content
+
+    def _pack(self, file_ids: tuple[str, ...]) -> FileContent:
+        """1件ならそのまま、複数なら1つのZIPにする。"""
+        if len(file_ids) == 1:
+            return self.read_file(file_ids[0])
         buffer = io.BytesIO()
         with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
-            for file_id in transfer.file_ids:
+            for file_id in file_ids:
                 content = self.read_file(file_id)
                 archive.writestr(content.name, content.data)
         name = f"デモ結果_まとめ_{self._clock.wall_now():%Y%m%d-%H%M%S}.zip"
@@ -635,12 +670,13 @@ class SimulatedBackend:
         )
 
     def _update_conversation(self) -> None:
-        """会話履歴も一時領域のファイルとして扱い、増えるたびに未保存へ戻す。"""
+        """会話履歴も一時領域のファイルとして扱い、増えるたびに版を進めて未保存へ戻す。"""
         data = conversation_markdown(self._messages).encode("utf-8")
         existing = next((f for f in self._files.values() if f.kind == "conversation"), None)
         if existing is not None:
             existing.data = data
             existing.size_bytes = len(data)
+            existing.version += 1
             existing.evacuation = Evacuation.UNSAVED
             return
         file_id = self._next_id("file")
@@ -760,7 +796,8 @@ class SimulatedBackend:
             if transfer.ready:
                 transfer.expires_in -= elapsed
                 if transfer.expires_in <= _EPS:
-                    del self._transfers[transfer.id]
+                    # 渡した後に知らせが途絶えたものは、書き終えたかどうかが分からない
+                    self.finish_export(transfer.id, SaveResult.UNCONFIRMED)
             else:
                 transfer.remaining = _reduce(
                     transfer.remaining, elapsed, TRANSFER_SECONDS, self.hold_transfers

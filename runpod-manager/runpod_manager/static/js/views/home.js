@@ -441,7 +441,8 @@ function Queue() {
 }
 
 function Unsaved() {
-  const { unsaved, pod } = store.server;
+  const { files, unsaved, pod } = store.server;
+  const unconfirmed = files.filter((file) => file.evacuation === 'unconfirmed').length;
   const title = '手元に保存していないもの';
   if (!isKnown()) {
     return h(
@@ -458,6 +459,9 @@ function Unsaved() {
     unsaved.length
       ? p({ class: 'card-text' }, 'Podを停止すると消えます。必要なものは手元に保存してください。')
       : h(Empty, null, pod.state === 'stopped' ? '一時領域は、Podの停止で消去されました。' : '未保存のものはありません。'),
+    unconfirmed
+      ? p({ class: 'card-text' }, `うち${unconfirmed}件は「保存未確認」です。保存先で中身を確かめてください。`)
+      : null,
     div({ class: 'button-row' }, h(LinkButton, { icon: 'folder', href: '#/files' }, 'ファイルを開く')),
   );
 }
