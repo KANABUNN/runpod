@@ -1,6 +1,5 @@
 """T08：画面の幅、確認文の欠け、文字の見やすさ、キーボードだけの操作。"""
 
-import json
 import unittest
 from pathlib import Path
 
@@ -39,11 +38,7 @@ STATES = [
 class StateTest(BrowserTest):
     def show(self, preset: str, route: str, action: str | None) -> None:
         screen = self.screen
-        ready = screen.page.evaluate(
-            "fetch('api/demo/prepare', { method: 'POST', headers: { 'Content-Type': 'application/json' },"
-            f" body: {json.dumps(json.dumps({'preset': preset}))} }}).then((response) => response.ok)"
-        )
-        self.assertTrue(ready)
+        self.server.post("demo/prepare", preset=preset)
         screen.page.goto("about:blank")
         screen.open(route)
         if action:

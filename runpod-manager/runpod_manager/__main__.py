@@ -2,6 +2,7 @@
 
 import argparse
 import sys
+from pathlib import Path
 
 MIN_PYTHON = (3, 12)
 
@@ -34,10 +35,17 @@ def main() -> int:
     )
     parser.add_argument("--no-open", action="store_true", help="ブラウザーを自動で開かない")
     parser.add_argument("--stop", action="store_true", help="起動中の管理画面を終了する")
+    parser.add_argument(
+        "--settings-dir",
+        type=Path,
+        default=launcher.SETTINGS_DIR,
+        metavar="フォルダー",
+        help="配色の選択を残す場所（通常は指定不要。試験で使う）",
+    )
     args = parser.parse_args()
     if args.stop:
         return launcher.stop(args.port)
-    return launcher.serve(args.port, open_page=not args.no_open)
+    return launcher.serve(args.port, open_page=not args.no_open, settings_dir=args.settings_dir)
 
 
 if __name__ == "__main__":

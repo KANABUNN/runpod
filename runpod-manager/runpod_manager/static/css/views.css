@@ -329,7 +329,7 @@
 .button-stop:hover:enabled {
   border-color: var(--taxi-stop);
   background: var(--taxi-stop);
-  color: #3b0906;
+  color: var(--on-taxi-stop);
 }
 
 .button-stop:disabled {
@@ -583,8 +583,7 @@
   gap: 16px;
 }
 
-.job-form,
-.form-part {
+.job-form {
   display: grid;
   gap: 18px;
 }
@@ -701,7 +700,9 @@
   text-align: center;
 }
 
+/* 結果の見え方は配色で変えない。譜面はいつも白い紙に黒で見せる */
 .score {
+  color-scheme: light;
   padding: 8px;
   border: 1px solid var(--line);
   border-radius: var(--radius-small);
@@ -749,6 +750,13 @@
 }
 
 /* --- 会話 --- */
+
+.chat-layout {
+  display: grid;
+  align-items: start;
+  gap: 16px;
+  min-width: 0;
+}
 
 .chat {
   gap: 16px;
@@ -883,6 +891,18 @@
 
 .composer-actions .button-primary {
   min-width: 140px;
+}
+
+.composer .item-file {
+  justify-items: start;
+}
+
+.chat-layout-detail .item-file {
+  flex: 1 1 100%;
+}
+
+.chat-layout-detail .composer-actions {
+  justify-content: flex-end;
 }
 
 .attachments {
@@ -1027,7 +1047,7 @@
   font-size: 0.8125rem;
 }
 
-.log-head .pill span {
+.log-head .pill > span {
   min-height: 40px;
 }
 
@@ -1117,6 +1137,45 @@
   .tiles {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 18px 16px;
+  }
+}
+
+/* 詳細を開いたとき。説明の多い入力欄に幅を回し、結果や設定は送っても見える位置に残す */
+@container content (width >= 700px) {
+  .workbench-detail {
+    grid-template-columns: minmax(0, 7fr) minmax(280px, 4fr);
+  }
+
+  .workbench-detail > :last-child {
+    position: sticky;
+    top: calc(var(--strip-height) + 72px);
+    max-height: calc(100dvh - var(--strip-height) - 84px);
+    overflow-y: auto;
+  }
+
+  /* 長い設定のどこからでも実行できるように、ボタンを画面の下に残す */
+  .workbench-detail .form-actions {
+    position: sticky;
+    bottom: 0;
+    margin: 0 -20px -18px;
+    padding: 12px 20px 18px;
+    border-top: 1px solid var(--line);
+    border-radius: 0 0 var(--radius) var(--radius);
+    background: var(--surface);
+  }
+}
+
+@container content (width >= 960px) {
+  .chat-layout-detail {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 420px);
+  }
+
+  .chat-detail {
+    position: sticky;
+    top: calc(var(--strip-height) + 72px);
+    max-height: calc(100dvh - var(--strip-height) - 84px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
   }
 }
 

@@ -1,11 +1,12 @@
 import { h, tags } from '../lib/vdom.js';
 import { Icon } from './icons.js';
 import { Badge, Button, DemoResultTag, Progress } from './ui.js';
+import { SettingList } from './fields.js';
 import { isPending, run, saveFiles } from '../actions.js';
 import { isKnown, store } from '../store.js';
 import { bytes, clock } from '../lib/format.js';
 
-const { article, audio, div, figcaption, figure, h3, img, p, span } = tags;
+const { article, audio, details, div, figcaption, figure, h3, img, p, span, summary } = tags;
 
 const contentUrl = (file) => `api/files/content?id=${encodeURIComponent(file.id)}`;
 
@@ -65,10 +66,21 @@ function Preview({ file }) {
 }
 
 const SAMPLE_NOTE = {
-  audio: '確認用の音です。実際の音声や楽曲ではありません。',
-  image: '同梱の見本画像です。入力内容は反映していません。',
-  score: '同梱の見本譜面です。選んだファイルは読み取っていません。',
+  audio: '確認用の音です。実際の音声や楽曲ではありません。入力内容や詳細設定は反映していません。',
+  image: '同梱の見本画像です。入力内容や詳細設定は反映していません。',
+  score: '同梱の見本譜面です。選んだファイルは読み取らず、詳細設定も反映していません。',
 };
+
+// 実行した時点の設定。あとから入力を変えても、ここは変わらない
+export function UsedSettings({ job, title = 'この依頼の設定' }) {
+  if (!job?.settings.length) return null;
+  const changed = job.settings.filter((line) => line.changed).length;
+  return details(
+    { class: 'run-settings' },
+    summary(null, changed ? `${title}（詳細の変更 ${changed}件）` : title),
+    h(SettingList, { lines: job.settings }),
+  );
+}
 
 export function Results({ service }) {
   const { files, jobs } = store.server;
@@ -76,6 +88,12 @@ export function Results({ service }) {
   const recent = jobs.filter((job) => job.service === service);
   const active = recent.filter((job) => job.status === 'running' || job.status === 'queued');
   const failed = recent.filter((job) => job.status === 'failed').slice(0, 1);
+  // 見本のない形式を選んだ採譜。受け取るファイルがないので、選択の結果だけを伝える
+  const checked = recent.filter((job) => job.status === 'done' && job.note);
+  const finished = [
+    ...outputs.map((file) => ({ at: file.created_at, view: h(Output, { file }) })),
+    ...checked.map((job) => ({ at: job.finished_at, view: h(CheckedOnly, { job }) })),
+  ].sort((a, b) => b.at.localeCompare(a.at));
   return div(
     { class: 'results' },
     active.map((job) => h(JobCard, { key: job.id, job })),
@@ -90,33 +108,45 @@ export function Results({ service }) {
         ),
       ),
     ),
-    outputs.map((file) =>
-      article(
-        { key: file.id, class: `result result-${file.media}` },
-        figure(
-          null,
-          h(Preview, { file }),
-          figcaption(
-            null,
-            div({ class: 'result-title' }, h(DemoResultTag), h3(null, file.title)),
-            p({ class: 'result-note' }, SAMPLE_NOTE[file.media]),
-            p(
-              { class: 'result-meta' },
-              span({ class: 'file-name', translate: 'no' }, file.name),
-              span(null, `${bytes(file.size_bytes)}・${clock(file.created_at)}`),
-            ),
-          ),
-        ),
-        div({ class: 'result-actions' }, h(EvacuationBadge, { file }), h(SaveButton, { file })),
-      ),
-    ),
-    active.length || outputs.length || failed.length
+    finished.map((item) => item.view),
+    active.length || finished.length || failed.length
       ? null
       : div(
           { class: 'result-empty' },
           p(null, 'まだ結果はありません。'),
           p(null, '入力して実行すると、ここにデモ結果が並びます。'),
         ),
+  );
+}
+
+function Output({ file }) {
+  return article(
+    { key: file.id, class: `result result-${file.media}` },
+    figure(
+      null,
+      h(Preview, { file }),
+      figcaption(
+        null,
+        div({ class: 'result-title' }, h(DemoResultTag), h3(null, file.title)),
+        p({ class: 'result-note' }, SAMPLE_NOTE[file.media]),
+        p(
+          { class: 'result-meta' },
+          span({ class: 'file-name', translate: 'no' }, file.name),
+          span(null, `${bytes(file.size_bytes)}・${clock(file.created_at)}`),
+        ),
+      ),
+    ),
+    div({ class: 'result-actions' }, h(EvacuationBadge, { file }), h(SaveButton, { file })),
+    h(UsedSettings, { job: store.server.jobs.find((job) => job.id === file.job) }),
+  );
+}
+
+function CheckedOnly({ job }) {
+  return article(
+    { key: job.id, class: 'result' },
+    div({ class: 'result-title' }, h(DemoResultTag), h3(null, job.title)),
+    p({ class: 'result-note' }, job.note),
+    h(UsedSettings, { job }),
   );
 }
 
@@ -139,6 +169,7 @@ function JobCard({ key, job }) {
       : isKnown()
         ? h(Progress, { value: job.progress, name: job.title })
         : p({ class: 'result-note' }, '進み具合は確認できません。'),
+    h(UsedSettings, { job }),
   );
 }
 

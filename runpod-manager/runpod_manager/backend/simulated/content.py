@@ -8,7 +8,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from ...core.forms import InputFile, JobRequest, shorten
+from ...core.forms import SAMPLE_OUTPUT, SCORE, InputFile, JobRequest, shorten
 
 DATA_DIR = Path(__file__).resolve().parents[2] / "demo_data"
 
@@ -22,6 +22,7 @@ MIME = {
 
 GREETINGS = ("こんにちは", "おはよう", "こんばんは", "はじめまして", "もしもし")
 
+# 声質の候補ごとの確認音。文章や参考音声で指定したときは、どれにも当てはめず同じ音を使う
 VOICE_ASSETS = {
     "female_calm": "voice_middle.wav",
     "female_bright": "voice_high.wav",
@@ -29,6 +30,7 @@ VOICE_ASSETS = {
     "male_young": "voice_middle.wav",
     "narrator": "voice_low.wav",
 }
+VOICE_ASSET_OTHER = "voice_middle.wav"
 
 
 @dataclass(frozen=True)
@@ -68,11 +70,15 @@ def _pick(text: str, count: int) -> int:
     return sum(map(ord, text)) % count
 
 
-def sample_for(request: JobRequest) -> Sample:
+def sample_for(request: JobRequest) -> Sample | None:
+    """結果として見せる見本。詳細設定の値は、どれを見せるかに影響しない。
+
+    見本のない形式を選んだ採譜だけは None を返す。別の形式の見本で代用しない。
+    """
     params = request.params
     match request.kind:
         case "speech":
-            asset = DATA_DIR / "audio" / VOICE_ASSETS[params["voice"]]
+            asset = DATA_DIR / "audio" / VOICE_ASSETS.get(params["voice"], VOICE_ASSET_OTHER)
             return Sample("読み上げ", "audio", asset)
         case "generate":
             number = _pick(params["prompt"], 2) + 1
@@ -86,9 +92,19 @@ def sample_for(request: JobRequest) -> Sample:
             number = _pick(params["description"], 2) + 1
             return Sample("楽曲", "audio", DATA_DIR / "audio" / f"music_{number}.wav")
         case "transcribe":
+            if params["output"] != SAMPLE_OUTPUT:
+                return None
             asset = DATA_DIR / "score" / "score_01.musicxml"
             return Sample("採譜", "score", asset, score_preview())
     raise ValueError(f"サンプルのない処理です: {request.kind}")
+
+
+def no_sample_note(request: JobRequest) -> str:
+    chosen = SCORE.find("output").show(request.params)
+    return (
+        f"「{chosen}」は、選択の確認だけで終わりました。"
+        "この試作版には見本がないため、受け取るファイルはありません。"
+    )
 
 
 def image_size(asset: Path) -> dict[str, int]:

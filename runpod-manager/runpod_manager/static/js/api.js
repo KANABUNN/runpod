@@ -8,9 +8,10 @@ const FAILURES_UNTIL_OFFLINE = 2;
 const OFFLINE_REASON = '管理画面サーバーに接続できないため、操作できません。';
 
 export class ApiError extends Error {
-  constructor(code, message) {
+  constructor(code, message, field = null) {
     super(message);
     this.code = code;
+    this.field = field; // 直す入力項目
   }
 }
 
@@ -28,7 +29,8 @@ async function json(path, options) {
   const response = await request(path, options);
   const body = await response.json().catch(() => null);
   if (!response.ok || body === null) {
-    throw new ApiError(body?.error?.code ?? 'ERROR', body?.error?.message ?? '操作に失敗しました。');
+    const { code = 'ERROR', message = '操作に失敗しました。', field } = body?.error ?? {};
+    throw new ApiError(code, message, field);
   }
   return body;
 }
@@ -68,6 +70,7 @@ function forgetSession(s) {
   s.ui.selected.clear();
   s.ui.settings = null;
   s.ui.errors = {};
+  for (const form of Object.values(s.ui.forms)) form.refused = null;
   s.logs = { id: -1, entries: [] };
 }
 

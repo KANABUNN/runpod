@@ -1,6 +1,7 @@
 // 画面の操作。送る前の確認と、結果の知らせ方をここにまとめる。
 
 import { ApiError, accept, download, post, refresh } from './api.js';
+import { goToField, paramsOf, readForm, serviceOf } from './forms.js';
 import { service, store, update } from './store.js';
 
 const TOAST_SECONDS = { success: 6, info: 6, error: 12 };
@@ -99,17 +100,27 @@ export async function confirmPodStop(acknowledged) {
 
 // --- 処理 -------------------------------------------------------------
 
-export async function submitJob(id, params) {
-  update((s) => {
-    delete s.ui.errors[id];
-  });
-  const key = `jobs/submit:${id}`;
+// いまの入力を確かめ、問題がなければ1件の依頼として送る。
+// 送る値はこの時点で決まり、あとから入力や設定を変えても、送った依頼は変わらない
+export async function submitForm(formId) {
+  const key = `jobs/submit:${serviceOf(formId)}`;
   if (isPending(key)) return null;
-  update((s) => s.ui.pending.add(key));
+  const read = readForm(formId);
+  if (read.errors.length) {
+    update((s) => {
+      s.ui.forms[formId].tried = true;
+    });
+    goToField(formId, read.errors[0].spec.key);
+    return null;
+  }
+  update((s) => {
+    Object.assign(s.ui.forms[formId], { tried: false, refused: null });
+    s.ui.pending.add(key);
+  });
   try {
     const result = await post('jobs/submit', {
-      service: id,
-      params,
+      service: serviceOf(formId),
+      params: paramsOf(read),
       request_id: crypto.randomUUID(),
     });
     accept(result.state);
@@ -117,8 +128,9 @@ export async function submitJob(id, params) {
   } catch (error) {
     if (!(error instanceof ApiError)) throw error;
     update((s) => {
-      s.ui.errors[id] = error.message;
+      s.ui.forms[formId].refused = { key: error.field, message: error.message };
     });
+    if (error.field) goToField(formId, error.field);
     await refresh();
     return null;
   } finally {
@@ -134,8 +146,6 @@ const describe = (file) => ({ name: file.name, size: file.size });
 export function pickFile(file) {
   return file ? { ...describe(file), url: URL.createObjectURL(file) } : null;
 }
-
-export const fileInfo = ({ name, size }) => ({ name, size });
 
 export async function registerFiles(files) {
   for (const file of files) await run('files/register', describe(file), { key: `register:${file.name}` });

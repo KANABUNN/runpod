@@ -10,6 +10,8 @@ import {
   run,
 } from '../actions.js';
 import { isKnown, service, store, update } from '../store.js';
+import { currentTheme } from '../theme.js';
+import { ThemeChoices } from './theme-choices.js';
 import { clock, countdown } from '../lib/format.js';
 
 const { a, div, header, li, nav, p, section, span, strong, ul } = tags;
@@ -34,21 +36,44 @@ export function DemoStrip() {
     { class: 'strip' },
     strong(null, 'デモ・実機未接続'),
     span({ class: 'strip-text' }, '表示はすべて架空のデータです。Runpodには接続せず、課金も発生しません。'),
-    h(
-      Button,
-      {
-        variant: 'strip',
-        icon: 'flask',
-        onclick: toggleTools,
-        'aria-expanded': String(open),
-        'aria-controls': 'tools',
-        'data-act': 'tools',
-        'data-no-activity': '',
-      },
-      open ? '試験ツールを閉じる' : '試験ツール',
+    div(
+      { class: 'strip-actions', 'data-no-activity': '' },
+      h(ThemeMenu),
+      h(
+        Button,
+        {
+          variant: 'strip',
+          icon: 'flask',
+          onclick: toggleTools,
+          'aria-expanded': String(open),
+          'aria-controls': 'tools',
+          'data-act': 'tools',
+        },
+        '試験ツール',
+        open ? span({ class: 'strip-more' }, 'を閉じる') : null,
+      ),
     ),
   );
 }
+
+// どの画面からでも配色を変えられるようにする。開閉はブラウザーの標準の機能に任せる
+function ThemeMenu() {
+  const theme = currentTheme();
+  return [
+    h(
+      Button,
+      { variant: 'strip', icon: theme.icon, popovertarget: 'theme-menu', 'data-act': 'theme' },
+      span({ class: 'strip-more' }, `配色：${theme.short}`),
+    ),
+    div(
+      { id: 'theme-menu', class: 'theme-menu', popover: 'auto', role: 'dialog', 'aria-labelledby': 'theme-menu-title' },
+      strong({ id: 'theme-menu-title' }, '画面の配色'),
+      h(ThemeChoices, { name: 'theme-menu', onpick: closeMenu }),
+    ),
+  ];
+}
+
+const closeMenu = () => document.getElementById('theme-menu').hidePopover();
 
 export function Navigation() {
   const { page } = store.ui.route;

@@ -33,7 +33,7 @@
   white-space: nowrap;
 }
 
-.strip strong {
+.strip > strong {
   padding: 2px 12px;
   border: 1.5px solid currentcolor;
   border-radius: 6px;
@@ -47,8 +47,38 @@
   font-size: 0.875rem;
 }
 
-.strip .button {
+.strip-actions {
+  display: flex;
+  gap: 8px;
   margin-left: auto;
+}
+
+/* 帯のすぐ下に開く、配色の選択 */
+.theme-menu {
+  position: fixed;
+  inset: calc(var(--strip-height) + 6px) 12px auto auto;
+  width: min(300px, calc(100vw - 24px));
+  margin: 0;
+  padding: 14px 16px 16px;
+  border: 1px solid var(--control);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--shadow-float);
+  color: var(--ink);
+  white-space: normal;
+}
+
+.theme-menu:popover-open {
+  display: grid;
+  gap: 10px;
+}
+
+.theme-menu .theme-list {
+  display: grid;
+}
+
+.theme-menu .pill > span {
+  border-radius: var(--radius-small);
 }
 
 /* --- 枠組み --- */
@@ -489,7 +519,7 @@
 
 .tabs button[aria-selected="true"] {
   background: var(--surface);
-  box-shadow: 0 1px 3px rgb(23 33 43 / 0.2);
+  box-shadow: 0 1px 3px var(--shadow-far);
   color: var(--ink);
   font-weight: 700;
 }
@@ -572,7 +602,7 @@
 
 .guide-tabs {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(5, 1fr);
   gap: 6px;
 }
 
@@ -657,6 +687,26 @@
 @media (width < 960px) {
   .strip-text {
     display: none;
+  }
+}
+
+/* 帯が狭いときは、絵だけのボタンにする。名前は読み上げのために残す */
+@media (width < 560px) {
+  .strip {
+    gap: 8px;
+    padding-inline: 12px;
+  }
+
+  .strip-more {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .strip [data-act="theme"] {
+    gap: 0;
   }
 }
 

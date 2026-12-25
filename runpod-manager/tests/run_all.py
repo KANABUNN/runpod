@@ -1,8 +1,11 @@
 """すべてのテストを並行して実行し、結果を表にまとめる。
 
-    python -m tests.run_all            すべて（Chromeを使う試験を含む。1分あまり）
+    python -m tests.run_all            すべて（Chromeを使う試験を含む。1分ほど）
     python -m tests.run_all --unit     単体テストだけ（数秒）
     python -m tests.run_all --report   結果を docs/試験結果.md にも書き出す
+
+終了コードは、すべて合格なら0、不合格があれば1。Chromeを使えないなど、試験環境の問題で
+確かめられなかった項目があれば2で、理由と一緒に記録する（合格には数えない）。
 """
 
 import argparse
@@ -22,16 +25,28 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from tests.e2e.cdp import Chrome, find_chrome
+from tests.e2e.cdp import Chrome, ChromeUnavailable, environment_problem
 
 PROJECT = Path(__file__).resolve().parents[1]
 REPORT = PROJECT / "docs" / "試験結果.md"
 UNIT = "tests.unit"
-BROWSER_MODULES = ("tests.e2e.test_acceptance", "tests.e2e.test_layout")
-# 大半は模擬処理の待ち時間なので、CPUの半分まで、最大6件を並行させる
-PARALLEL = max(2, min(6, (os.cpu_count() or 4) // 2))
+BROWSER_MODULES = (
+    "tests.e2e.test_acceptance",
+    "tests.e2e.test_layout",
+    "tests.e2e.test_details",
+    "tests.e2e.test_theme",
+)
+# 大半は模擬処理の待ち時間なので、CPUの半分まで、最大8件を並行させる
+PARALLEL = max(2, min(8, (os.cpu_count() or 4) // 2))
+# 長くかかるものから始めると、最後に1件だけを待つ時間がなくなり、全体が早く終わる
+LONGEST = ("Scenes", "T07Image", "T07MusicAndScore", "T11Sending", "T04Failures", "T07ChatAndVoice", "T03Reservation")
 MARK = "@@result "
-WORDS = {"passed": "合格", "failed": "不合格", "skipped": "未実施"}
+WORDS = {
+    "passed": "合格",
+    "failed": "不合格",
+    "blocked": "未確認（試験環境の問題）",
+    "skipped": "対象外の環境",
+}
 
 Row = dict[str, Any]
 
@@ -55,6 +70,9 @@ class Recorder(unittest.TestResult):
         print(MARK + json.dumps({**row, "seconds": round(seconds, 2)}), flush=True)
 
     def _failed(self, test: Any, error: Any) -> None:
+        if isinstance(error[1], ChromeUnavailable):
+            self._outcome, self._detail = "blocked", str(error[1])
+            return
         self._outcome = "failed"
         self._detail += f"{test}\n" + "".join(traceback.format_exception(*error)[-3:])
 
@@ -77,7 +95,8 @@ class Recorder(unittest.TestResult):
 
     def _outside_test(self, test: Any, error: Any) -> None:
         """準備や後片付けでの失敗。"""
-        self._outcome, self._detail = "failed", "".join(traceback.format_exception(*error))
+        self._outcome, self._detail = "passed", ""
+        self._failed(test, error)
         self._write(str(test), str(test), 0)
 
 
@@ -88,6 +107,21 @@ def run_child(name: str) -> None:
     else:
         suite = loader.loadTestsFromName(name)
     suite.run(Recorder())
+
+
+def not_run(name: str, reason: str) -> list[Row]:
+    """実行できなかった試験を、どの項目が未確認なのか分かるように1件ずつ並べる。"""
+    return [
+        {
+            "id": test.id(),
+            "title": test.shortDescription() or test.id(),
+            "outcome": "blocked",
+            "detail": reason,
+            "seconds": 0,
+            "group": name,
+        }
+        for test in unittest.defaultTestLoader.loadTestsFromName(name)
+    ]
 
 
 # --- 親プロセス：まとまりごとに並行して動かす ------------------------------
@@ -101,7 +135,8 @@ def browser_groups() -> list[str]:
             own = value.__module__ == module_name and issubclass(value, unittest.TestCase)
             if own and unittest.defaultTestLoader.getTestCaseNames(value):
                 names.append(f"{module_name}.{name}")
-    return names
+    order = {name: place for place, name in enumerate(LONGEST)}
+    return sorted(names, key=lambda name: order.get(name.rsplit(".", 1)[1], len(order)))
 
 
 def run_group(name: str) -> list[Row]:
@@ -123,14 +158,14 @@ def run_group(name: str) -> list[Row]:
 
 def number_of(row: Row) -> str | None:
     """説明の先頭に書いた合格条件の番号。"""
-    found = re.match(r"(T0\d)：", row["title"])
+    found = re.match(r"(T\d\d)：", row["title"])
     return found.group(1) if found else None
 
 
 def count(rows: list[Row]) -> str:
     passed = sum(row["outcome"] == "passed" for row in rows)
     text = f"{len(rows)}件中 {passed}件合格"
-    for outcome in ("failed", "skipped"):
+    for outcome in ("failed", "blocked", "skipped"):
         if found := sum(row["outcome"] == outcome for row in rows):
             text += f"、{WORDS[outcome]} {found}件"
     return text
@@ -139,8 +174,8 @@ def count(rows: list[Row]) -> str:
 def report(rows: list[Row], seconds: float) -> str:
     unit = [row for row in rows if row["group"] == UNIT]
     browser = [row for row in rows if row["group"] != UNIT]
-    with_chrome = "使用していません"
-    if browser and find_chrome():
+    with_chrome = "Chromeは使用していません"
+    if any(row["outcome"] != "blocked" for row in browser):
         with Chrome() as chrome:
             with_chrome = chrome.version
     lines = [
@@ -154,9 +189,12 @@ def report(rows: list[Row], seconds: float) -> str:
         f"- 単体テスト：{count(unit)}",
         f"- Chromeを操作する試験：{count(browser)}",
         "",
-        "## 合格条件 T01〜T08",
+        *unconfirmed(rows),
+        "## 合格条件 T01〜T15",
         "",
-        "「画面」は実際のChromeをマウスとキーボードで操作した試験、「内部」は画面と同じAPIを使った単体テストです。",
+        "T01〜T08は第1回、T09〜T15は第2回の依頼書の合格条件です。"
+        "「画面」は実際のChromeをマウス・キーボード・タッチで操作した試験、"
+        "「内部」は画面と同じAPIを使った単体テストです。",
         "",
         "| 番号 | 方法 | 結果 | 確かめた内容 | 秒 |",
         "|---|---|---|---|--:|",
@@ -176,6 +214,15 @@ def report(rows: list[Row], seconds: float) -> str:
     return "\n".join(lines) + "\n"
 
 
+def unconfirmed(rows: list[Row]) -> list[str]:
+    """確かめられなかった項目と、その理由。すべて実施できたときも、そのことを書く。"""
+    left = [row for row in rows if row["outcome"] in ("blocked", "skipped")]
+    lines = ["## 未確認の項目", ""]
+    if not left:
+        return [*lines, "ありません。すべての試験を実施しました。", ""]
+    return [*lines, *(f"- {row['title']}：{row['detail']}" for row in left), ""]
+
+
 def main() -> int:
     sys.stdout.reconfigure(errors="replace")
     parser = argparse.ArgumentParser(prog="python -m tests.run_all")
@@ -188,16 +235,20 @@ def main() -> int:
         return 0
 
     started = time.perf_counter()
-    groups = [UNIT] if args.unit else [*browser_groups(), UNIT]
     rows: list[Row] = []
+    groups = [] if args.unit else browser_groups()
+    if groups and (problem := environment_problem()):
+        print(f"試験環境の問題で、Chromeを操作する試験を実施できません：{problem}\n", flush=True)
+        rows = [row for name in groups for row in not_run(name, problem)]
+        groups = []
     with ThreadPoolExecutor(PARALLEL) as pool:
-        for future in as_completed([pool.submit(run_group, name) for name in groups]):
+        for future in as_completed([pool.submit(run_group, name) for name in [*groups, UNIT]]):
             result = future.result()
             rows += result
             for row in result:
                 if row["group"] != UNIT or row["outcome"] != "passed":
                     print(f"{WORDS[row['outcome']]}　{row['title']}（{row['seconds']:.1f}秒）", flush=True)
-                if row["outcome"] == "failed":
+                if row["outcome"] in ("failed", "blocked"):
                     print(row["detail"], flush=True)
     seconds = time.perf_counter() - started
     print(f"\n単体テスト：{count([r for r in rows if r['group'] == UNIT])}")
@@ -207,7 +258,8 @@ def main() -> int:
     if args.report:
         REPORT.write_text(report(rows, seconds), encoding="utf-8", newline="\n")
         print(f"書き出しました：{REPORT.relative_to(PROJECT)}")
-    return int(any(row["outcome"] == "failed" for row in rows))
+    outcomes = {row["outcome"] for row in rows}
+    return 1 if "failed" in outcomes else 2 if "blocked" in outcomes else 0
 
 
 if __name__ == "__main__":

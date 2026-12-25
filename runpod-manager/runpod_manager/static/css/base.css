@@ -1,4 +1,9 @@
-/* 色・文字・余白の基準。色の指定はこのファイルの変数に集める */
+/*
+ * 色・文字・余白の基準。色の指定はこのファイルの変数に集める。
+ *
+ * light-dark(明るい配色の色, 暗い配色の色) は、color-scheme に合わせて選ばれる。
+ * 「自動」では端末の設定に従い、「ライト」「ダーク」を選ぶと data-theme で固定する。
+ */
 
 :root {
   color-scheme: light dark;
@@ -11,108 +16,70 @@
   --radius: 12px;
   --radius-small: 8px;
 
-  --page: #eef1f4;
-  --surface: #ffffff;
-  --sunken: #f5f7f9;
-  --ink: #17212b;
-  --ink-2: #45525f;
-  --ink-3: #5a6875;
-  --line: #d8dfe6;
-  --control: #7f8d9b;
-  --shadow: 0 1px 2px rgb(23 33 43 / 0.06), 0 2px 8px rgb(23 33 43 / 0.05);
-  --shadow-float: 0 8px 32px rgb(23 33 43 / 0.24);
+  --page: light-dark(#eef1f4, #10161c);
+  --surface: light-dark(#ffffff, #19212a);
+  --sunken: light-dark(#f5f7f9, #141b22);
+  --ink: light-dark(#17212b, #e9eef3);
+  --ink-2: light-dark(#45525f, #b9c5d0);
+  --ink-3: light-dark(#5a6875, #9caab8);
+  --line: light-dark(#d8dfe6, #2f3b47);
+  /* 操作部の境界。どの背景の上でも、明暗差が3以上になる濃さにする */
+  --control: light-dark(#748290, #73828f);
+  --shadow-near: light-dark(rgb(23 33 43 / 0.06), transparent);
+  --shadow-far: light-dark(rgb(23 33 43 / 0.24), rgb(0 0 0 / 0.6));
+  --shadow: 0 1px 2px var(--shadow-near), 0 2px 8px var(--shadow-near);
+  --shadow-float: 0 8px 32px var(--shadow-far);
+  --backdrop: light-dark(rgb(10 18 26 / 0.58), rgb(0 0 0 / 0.68));
 
-  --primary: #1d5fbf;
-  --primary-hover: #184f9f;
-  --primary-soft: #e6effb;
-  --on-primary: #ffffff;
-  --focus: #1d5fbf;
+  --primary: light-dark(#1d5fbf, #7db1f7);
+  --primary-hover: light-dark(#184f9f, #a3c8fa);
+  --primary-soft: light-dark(#e6effb, #1d3350);
+  --on-primary: light-dark(#ffffff, #0b1a2c);
+  --focus: light-dark(#1d5fbf, #9cc4fa);
 
-  --ready: #0a6b35;
-  --ready-soft: #e0f3e7;
-  --busy: #5536b8;
-  --busy-soft: #ece8fb;
-  --off: #45525f;
-  --off-soft: #e9edf1;
-  --warn: #7a4700;
-  --warn-soft: #fff0d6;
-  --warn-line: #e3b264;
-  --error: #a8201a;
-  --error-soft: #fce9e7;
-  --error-line: #e2958f;
-  --danger: #b3261e;
-  --danger-hover: #8f1d17;
-  --on-danger: #ffffff;
+  --ready: light-dark(#0a6b35, #7fd6a2);
+  --ready-soft: light-dark(#e0f3e7, #173626);
+  --busy: light-dark(#5536b8, #c0b0ff);
+  --busy-soft: light-dark(#ece8fb, #2d2650);
+  --off: light-dark(#45525f, #b9c5d0);
+  --off-soft: light-dark(#e9edf1, #29343f);
+  --warn: light-dark(#7a4700, #ffcb7d);
+  --warn-soft: light-dark(#fff0d6, #3a2c12);
+  --warn-line: light-dark(#e3b264, #80632b);
+  --error: light-dark(#a8201a, #ffaaa3);
+  --error-soft: light-dark(#fce9e7, #401e1c);
+  --error-line: light-dark(#e2958f, #8c433d);
+  --danger: light-dark(#b3261e, #ff9d95);
+  --danger-hover: light-dark(#8f1d17, #ffbcb6);
+  --on-danger: light-dark(#ffffff, #3b0906);
 
-  --demo: #ffe48a;
-  --demo-2: #fff2bf;
-  --demo-ink: #3d2f00;
-  --demo-line: #c9a227;
+  --demo: light-dark(#ffe48a, #3d3410);
+  --demo-2: light-dark(#fff2bf, #2f280d);
+  --demo-ink: light-dark(#3d2f00, #ffe48a);
+  --demo-line: light-dark(#c9a227, #857027);
 
-  --meter: #257de0;
-  --meter-track: #d9e7f9;
-  --meter-warn: #b86b00;
-  --meter-warn-track: #fbe3bd;
+  --meter: light-dark(#257de0, #338ced);
+  --meter-track: light-dark(#d9e7f9, #22384f);
+  --meter-warn: light-dark(#b86b00, #e09a35);
+  --meter-warn-track: light-dark(#fbe3bd, #43331a);
 
-  /* 料金メーター。明るい画面でも暗い画面でも、同じ見た目にする */
-  --taxi: #16202a;
-  --taxi-2: #223040;
-  --taxi-line: #3a4a5a;
+  /* 料金メーター。どちらの配色でも、黒地に光る数字で見せる */
+  --taxi: light-dark(#16202a, #0b1117);
+  --taxi-2: light-dark(#223040, #1b2733);
+  --taxi-line: light-dark(#3a4a5a, #405061);
   --taxi-ink: #f4f7fa;
   --taxi-ink-2: #b9c6d3;
   --taxi-lamp: #ffb938;
   --taxi-stop: #ffb4ad;
+  --on-taxi-stop: #3b0906;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --page: #10161c;
-    --surface: #19212a;
-    --sunken: #141b22;
-    --ink: #e9eef3;
-    --ink-2: #b9c5d0;
-    --ink-3: #9caab8;
-    --line: #2f3b47;
-    --control: #73828f;
-    --shadow: none;
-    --shadow-float: 0 8px 32px rgb(0 0 0 / 0.6);
+:root[data-theme="light"] {
+  color-scheme: light;
+}
 
-    --primary: #7db1f7;
-    --primary-hover: #a3c8fa;
-    --primary-soft: #1d3350;
-    --on-primary: #0b1a2c;
-    --focus: #9cc4fa;
-
-    --ready: #7fd6a2;
-    --ready-soft: #173626;
-    --busy: #c0b0ff;
-    --busy-soft: #2d2650;
-    --off: #b9c5d0;
-    --off-soft: #29343f;
-    --warn: #ffcb7d;
-    --warn-soft: #3a2c12;
-    --warn-line: #80632b;
-    --error: #ffaaa3;
-    --error-soft: #401e1c;
-    --error-line: #8c433d;
-    --danger: #ff9d95;
-    --danger-hover: #ffbcb6;
-    --on-danger: #3b0906;
-
-    --demo: #3d3410;
-    --demo-2: #2f280d;
-    --demo-ink: #ffe48a;
-    --demo-line: #857027;
-
-    --meter: #338ced;
-    --meter-track: #22384f;
-    --meter-warn: #e09a35;
-    --meter-warn-track: #43331a;
-
-    --taxi: #0b1117;
-    --taxi-2: #1b2733;
-    --taxi-line: #405061;
-  }
+:root[data-theme="dark"] {
+  color-scheme: dark;
 }
 
 *,
@@ -123,7 +90,8 @@
 
 html {
   -webkit-text-size-adjust: 100%;
-  scroll-padding-top: calc(var(--strip-height) + 72px);
+  /* 上の帯、下のメニューや実行ボタンに、選んでいる欄が隠れないようにする */
+  scroll-padding-block: calc(var(--strip-height) + 72px) calc(var(--tabbar-height) + 96px);
 }
 
 body {
@@ -199,6 +167,7 @@ audio {
 
 button,
 input,
+select,
 textarea {
   font: inherit;
   color: inherit;

@@ -6,11 +6,11 @@
 from datetime import datetime
 from typing import Any
 
-from ..backend.base import FileReading, JobReading, JobStatus, PodPhase
+from ..backend.base import FileReading, JobStatus, Observation, PodPhase
 from .billing import format_usd
 from .catalog import CATALOG, AiSpec, ai_name
 from .failures import Failure
-from .forms import IMAGE_SIZES, LIMITS, STYLES, VOICES, Choice
+from .forms import FORMS
 from .journal import RESULT_LABELS, LogEntry
 from .manager import Manager
 from .operations import Operation, OpKind
@@ -24,18 +24,9 @@ def _time(value: datetime | None) -> str | None:
     return None if value is None else value.isoformat(timespec="milliseconds")
 
 
-def _choices(items: tuple[Choice, ...]) -> list[dict[str, str]]:
-    return [{"value": c.value, "label": c.label} for c in items]
-
-
 def static_info() -> dict[str, Any]:
     """画面の表示中は変わらない情報。"""
-    return {
-        "voices": _choices(VOICES),
-        "styles": _choices(STYLES),
-        "image_sizes": _choices(IMAGE_SIZES),
-        "limits": LIMITS,
-    }
+    return {"forms": {form.id: form.describe() for form in FORMS.values()}}
 
 
 def snapshot(manager: Manager) -> dict[str, Any]:
@@ -62,7 +53,7 @@ def snapshot(manager: Manager) -> dict[str, Any]:
             for failure in (manager.pod_failure, manager.monitor_failure, manager.ai_failure)
             if failure is not None
         ],
-        "jobs": _jobs(obs.jobs),
+        "jobs": _jobs(obs),
         "queue": {
             "running": sum(j.status is JobStatus.RUNNING for j in obs.jobs),
             "waiting": sum(j.status is JobStatus.QUEUED for j in obs.jobs),
@@ -241,10 +232,15 @@ def _failure(manager: Manager, failure: Failure) -> dict[str, Any]:
     }
 
 
-def _jobs(jobs: tuple[JobReading, ...]) -> list[dict[str, Any]]:
-    """実行中・待ちをすべてと、終わったものを新しい順に少しだけ。"""
-    active = [j for j in jobs if j.status in (JobStatus.RUNNING, JobStatus.QUEUED)]
-    finished = [j for j in reversed(jobs) if j not in active][:RECENT_JOBS]
+def _jobs(obs: Observation) -> list[dict[str, Any]]:
+    """実行中・待ちをすべてと、終わったものを新しい順に少しだけ。
+
+    結果や会話が画面に残っているものは、使った設定を確かめられるように古くても含める。
+    """
+    shown = {f.job for f in obs.files} | {m["job"] for m in obs.workspace.get("messages", [])}
+    active = [j for j in obs.jobs if j.status in (JobStatus.RUNNING, JobStatus.QUEUED)]
+    ended = [j for j in reversed(obs.jobs) if j not in active]
+    finished = [j for n, j in enumerate(ended) if n < RECENT_JOBS or j.id in shown]
     return [
         {
             "id": job.id,
@@ -255,6 +251,11 @@ def _jobs(jobs: tuple[JobReading, ...]) -> list[dict[str, Any]]:
             "created_at": _time(job.created_at),
             "finished_at": _time(job.finished_at),
             "code": job.code,
+            "settings": [
+                {"key": s.key, "label": s.label, "text": s.text, "changed": s.changed}
+                for s in job.settings
+            ],
+            "note": job.note,
         }
         for job in active + finished
     ]
@@ -274,6 +275,7 @@ def _file(f: FileReading) -> dict[str, Any]:
         "title": f.title,
         "media": f.media,
         "preview": f.preview,
+        "job": f.job,
     }
 
 

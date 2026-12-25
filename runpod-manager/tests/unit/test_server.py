@@ -5,12 +5,15 @@ import http.client
 import io
 import json
 import socket
+import tempfile
 import threading
 import unittest
+from pathlib import Path
 from typing import Any
 from unittest import mock
 
 from runpod_manager.demo.runtime import DemoRuntime
+from runpod_manager.web import launcher
 from runpod_manager.web.api import Api
 from runpod_manager.web.server import HOST, STOP_HEADER, LocalServer, Ticker
 
@@ -98,6 +101,35 @@ class OnlyThisPc(ServerTest):
         self.assertIsNone(self.api.state()["operation"])
 
 
+class StartingTwice(ServerTest):
+    def start_again(self) -> tuple[int, str, bool]:
+        """同じ番号でもう一度起動し、終了コード、表示した文、画面を開いたかを返す。"""
+        shown = io.StringIO()
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            mock.patch.object(launcher, "open_browser") as opened,
+            contextlib.redirect_stdout(shown),
+            contextlib.redirect_stderr(shown),
+        ):
+            code = launcher.serve(self.server.port, open_page=True, settings_dir=Path(folder))
+        return code, shown.getvalue(), opened.called
+
+    def test_same_version_is_opened(self) -> None:
+        """すでに起動していれば、2つ目は起動せずに、いまの画面を開く"""
+        code, shown, opened = self.start_again()
+        self.assertEqual((code, opened), (0, True))
+        self.assertIn("すでに起動しています", shown)
+
+    def test_other_version_is_not_opened(self) -> None:
+        """別の版が同じ番号で動いていたら、その画面を開かずに、終了する方法を伝える"""
+        with mock.patch("runpod_manager.web.api.__version__", "0.1.0"):
+            code, shown, opened = self.start_again()
+        self.assertEqual((code, opened), (1, False))
+        self.assertIn("別の版（0.1.0）", shown)
+        self.assertIn("Ctrl+C", shown)
+        self.assertNotIn("すでに起動しています", shown)
+
+
 class Background(unittest.TestCase):
     def test_one_error_does_not_end_the_periodic_check(self) -> None:
         """定期判定で1度失敗しても、アイドル停止などの判定を続ける"""
@@ -130,6 +162,40 @@ class Requests(ServerTest):
             self.assertEqual(status, 415)
         self.assertEqual(self.request("POST", "/api/demo/reset", raw=b"{")[0], 400)
         self.assertEqual(self.request("POST", "/api/demo/reset", raw=b"[]")[0], 400)
+
+    def test_strange_json_is_refused(self) -> None:
+        """T12：桁の多すぎる数、深すぎる入れ子、文字化けでも、止まらずに断る"""
+        for raw in (b'{"seconds": ' + b"9" * 5000 + b"}", b"[" * 60_000, b'{"a": "\xff"}', b"NaN", b""):
+            with self.subTest(raw=raw[:20]):
+                status, _, body = self.request("POST", "/api/demo/advance", raw=raw)
+                self.assertEqual((status, self.code(body)), (400, "BAD_REQUEST"))
+        self.assertEqual(self.request("GET", "/api/ping")[0], 200)
+
+    def test_refusal_names_the_item_to_fix(self) -> None:
+        """T12：入力の誤りでは、直す項目と日本語の理由を返す。ほかの誤りには項目を付けない"""
+        self.api.command("demo/prepare", {"preset": "chat_ready"})
+        self.addCleanup(self.api.command, "demo/reset", {})
+        job = {"service": "chat", "request_id": "x", "params": {"message": "こんにちは", "top_p": 1.5}}
+        status, _, body = self.request("POST", "/api/jobs/submit", job)
+        error = json.loads(body)["error"]
+        self.assertEqual((status, error["code"], error["field"]), (400, "INVALID_INPUT", "top_p"))
+        self.assertIn("0.01〜1の範囲で指定します（いまの値：1.5）", error["message"])
+        # 数値でない「NaN」や「Infinity」を、JSONの数値として送られても断る
+        raw = json.dumps(job).replace("1.5", "Infinity").encode()
+        status, _, body = self.request("POST", "/api/jobs/submit", raw=raw)
+        self.assertEqual((status, json.loads(body)["error"]["field"]), (400, "top_p"))
+        _, _, body = self.request("POST", "/api/ai/start", {"service": "none"})
+        self.assertNotIn("field", json.loads(body)["error"])
+
+    def test_page_is_served_in_the_chosen_theme(self) -> None:
+        """T13：選んだ配色を、ページの最初の1行から反映して返す"""
+        self.addCleanup(self.request, "POST", "/api/appearance", {"theme": "auto"})
+        for theme in ("auto", "dark", "light"):
+            self.assertEqual(self.request("POST", "/api/appearance", {"theme": theme})[0], 200)
+            for path in ("/", "/index.html"):
+                status, _, body = self.request("GET", path)
+                if status == 200:
+                    self.assertIn(f'data-theme="{theme}"', body.decode("utf-8")[:200])
 
     def test_broken_headers_are_refused(self) -> None:
         """長さが数字でない要求や、合言葉に日本語が入った要求も、理由を返して断る"""

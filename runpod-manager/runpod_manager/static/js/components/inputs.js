@@ -29,7 +29,7 @@ export function Choices({ name, title, options, value, onchange }) {
 }
 
 // ファイル選択。選んだ内容はこのPCの外にも、管理画面サーバーにも送らない
-export function FilePicker({ id, title, accept, multiple, disabled, onpick }) {
+export function FilePicker({ id, title, accept, multiple, disabled, onpick, name, description }) {
   return label(
     { class: `file-picker${disabled ? ' file-picker-off' : ''}` },
     input({
@@ -38,13 +38,15 @@ export function FilePicker({ id, title, accept, multiple, disabled, onpick }) {
       accept,
       multiple: Boolean(multiple),
       disabled: Boolean(disabled),
+      'aria-labelledby': name ? `${name} ${id}-pick` : null,
+      'aria-describedby': description,
       onchange: (event) => {
         const files = [...event.target.files];
         event.target.value = ''; // 同じファイルをもう一度選べるようにする
         if (files.length) onpick(files);
       },
     }),
-    span({ class: 'button button-plain' }, h(Icon, { name: 'attach' }), span(null, title)),
+    span({ class: 'button button-plain' }, h(Icon, { name: 'attach' }), span({ id: `${id}-pick` }, title)),
   );
 }
 

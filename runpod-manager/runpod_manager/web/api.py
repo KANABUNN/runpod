@@ -15,14 +15,16 @@ from ..core.forms import InvalidInput
 from ..core.manager import CommandError, Manager, Outcome
 from ..core.view import log_entry, snapshot, static_info
 from ..demo.runtime import DemoRuntime
-from ..demo.tools import FAULT_LABELS, MAX_ADVANCE_SECONDS, PRESET_LABELS, DemoTools
+from ..demo.tools import FAULT_LABELS, MAX_ADVANCE_SECONDS, PRESET_LABELS, SCENARIOS, DemoTools
+from .appearance import THEMES, Appearance
 
 Payload = dict[str, Any]
 
 
 class Api:
-    def __init__(self, runtime: DemoRuntime) -> None:
+    def __init__(self, runtime: DemoRuntime, appearance: Appearance | None = None) -> None:
         self.runtime = runtime
+        self.appearance = appearance or Appearance()
         self.tools = DemoTools(runtime)
         # サーバーが再起動したことを画面側で見分けるための番号
         self._instance = secrets.token_hex(4)
@@ -44,6 +46,7 @@ class Api:
             "idle/extend": self._idle_extend,
             "idle/cancel": self._idle_cancel,
             "settings": self._settings,
+            "appearance": self._appearance,
             "activity": self._activity,
             "demo/reset": self._demo_reset,
             "demo/prepare": self._demo_prepare,
@@ -124,6 +127,7 @@ class Api:
         return {
             "instance": f"{self._instance}-{self.runtime.epoch}",
             "sequence": self._sequence,
+            "appearance": self.appearance.view(),
             **snapshot(self.manager),
             "demo": {
                 "auto_clock": self.runtime.auto_clock,
@@ -148,7 +152,9 @@ class Api:
             try:
                 outcome = self._commands[name](payload)
             except InvalidInput as exc:
-                raise CommandError("INVALID_INPUT", str(exc), status=400) from None
+                raise CommandError(
+                    "INVALID_INPUT", str(exc), status=400, field=exc.field
+                ) from None
             except MonitorUnavailable as exc:
                 raise self._lost(exc) from None
             # 受け付けた操作の最初の段階までを反映してから返す
@@ -231,6 +237,14 @@ class Api:
     def _settings(self, p: Payload) -> Outcome:
         return self.manager.update_settings(p)
 
+    def _appearance(self, p: Payload) -> Outcome:
+        """画面の配色。見た目だけの設定なので、アイドル停止の判定では操作に数えない。"""
+        _only(p, "theme")
+        self.appearance.choose(_choice(p, "theme", THEMES))
+        if self.appearance.saved:
+            return Outcome("accepted", "配色を変更しました。")
+        return Outcome("accepted", "配色を変更しました。保存できないため、次回の起動には引き継げません。")
+
     def _activity(self, p: Payload) -> Outcome:
         _only(p)
         self.manager.note_activity()
@@ -248,9 +262,7 @@ class Api:
 
     def _demo_scenario(self, p: Payload) -> Outcome:
         _only(p, "scenario")
-        return self.tools.prepare_scenario(
-            _choice(p, "scenario", [f"T0{n}" for n in range(1, 9)])
-        )
+        return self.tools.prepare_scenario(_choice(p, "scenario", SCENARIOS))
 
     def _demo_clock(self, p: Payload) -> Outcome:
         _only(p, "auto")

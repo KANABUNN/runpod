@@ -48,11 +48,15 @@ MAX_REMEMBERED_REQUESTS = 500
 class CommandError(Exception):
     """受け付けられない操作。`message` は画面にそのまま表示する。"""
 
-    def __init__(self, code: str, message: str, *, status: int = 409) -> None:
+    def __init__(
+        self, code: str, message: str, *, status: int = 409, field: str | None = None
+    ) -> None:
         super().__init__(message)
         self.code = code
         self.message = message
         self.status = status
+        # 直す入力項目。画面は、この項目の欄へ案内する
+        self.field = field
 
 
 @dataclass(frozen=True)

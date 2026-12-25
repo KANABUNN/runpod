@@ -8,13 +8,18 @@ import sys
 import webbrowser
 from pathlib import Path
 
+from .. import __version__
 from ..demo.runtime import DemoRuntime
 from .api import Api
+from .appearance import Appearance
 from .server import APP_ID, HOST, STOP_HEADER, LocalServer, Ticker
 
 DEFAULT_PORT = 8790
+_PROJECT = Path(__file__).resolve().parents[2]
 # 停止用の合言葉を置く場所。起動中だけ存在する
-RUNTIME_DIR = Path(__file__).resolve().parents[2] / ".runtime"
+RUNTIME_DIR = _PROJECT / ".runtime"
+# 画面の配色の選択を残す場所
+SETTINGS_DIR = _PROJECT / ".settings"
 
 
 def _record(port: int) -> Path:
@@ -44,6 +49,13 @@ def is_ours(port: int) -> bool:
         return False
 
 
+def _version(port: int) -> str:
+    try:
+        return _request(port, "GET", "/api/meta")["version"]
+    except (OSError, ValueError, LookupError, TypeError, http.client.HTTPException):
+        return "不明"
+
+
 def _chrome_path() -> str | None:
     places = [
         (os.environ.get(name), r"Google\Chrome\Application\chrome.exe")
@@ -62,13 +74,18 @@ def open_browser(port: int) -> None:
         webbrowser.open(_url(port))
 
 
-def serve(port: int, *, open_page: bool) -> int:
-    api = Api(DemoRuntime())
+def serve(port: int, *, open_page: bool, settings_dir: Path = SETTINGS_DIR) -> int:
+    api = Api(DemoRuntime(), Appearance(settings_dir))
     token = secrets.token_urlsafe(24)
     try:
         server = LocalServer(port, api, token)
     except OSError as exc:
         if is_ours(port):
+            # 別の版の画面を開いて、この版と取り違えさせないため
+            if (running := _version(port)) != __version__:
+                print(f"ポート {port} では、別の版（{running}）の管理画面が起動しています。", file=sys.stderr)
+                print("その版を、起動したウィンドウで Ctrl+C を押して終了してから、もう一度起動してください。", file=sys.stderr)
+                return 1
             print(f"すでに起動しています： {_url(port)}")
             if open_page:
                 open_browser(port)
@@ -97,7 +114,7 @@ def serve(port: int, *, open_page: bool) -> int:
         ticker.stop()
         server.server_close()
         record.unlink(missing_ok=True)
-    print("管理画面を終了しました。デモの状態は次回の起動時に初期化されます。")
+    print("管理画面を終了しました。デモの状態は次回の起動時に初期化されます（配色の選択は残ります）。")
     return 0
 
 

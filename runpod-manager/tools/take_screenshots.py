@@ -6,7 +6,6 @@
 映るのはすべて架空のデータで、実機には接続しない。
 """
 
-import json
 import shutil
 import tempfile
 from collections.abc import Callable
@@ -18,27 +17,18 @@ from tests.e2e.cdp import Chrome
 from tests.e2e.screen import AppServer, Screen
 
 FOLDER = Path(__file__).resolve().parents[1] / "docs" / "screenshots"
-SAMPLES = Path(runpod_manager.__file__).parent / "demo_data" / "images"
+SAMPLES = Path(runpod_manager.__file__).parent / "demo_data"
 HALF_HOUR = 30 * 60
 
 
 class Camera(Screen):
     size = (1366, 768)
 
-    def command(self, name: str, **payload: object) -> None:
-        """試験ツールと同じ操作を送る。"""
-        body = json.dumps(json.dumps(payload))
-        done = self.page.evaluate(
-            f"fetch('api/demo/{name}', {{ method: 'POST', body: {body},"
-            " headers: { 'Content-Type': 'application/json' } }).then((response) => response.ok)"
-        )
-        assert done, name
-
-    def ready(self, preset: str, route: str = "", *, seconds: int = HALF_HOUR) -> None:
+    def prepared(self, preset: str, route: str = "", *, seconds: int = HALF_HOUR) -> None:
         """決まった状態にして開き直す。"""
-        self.command("prepare", preset=preset)
+        self.server.post("demo/prepare", preset=preset)
         if seconds:
-            self.command("advance", seconds=seconds)
+            self.server.post("demo/advance", seconds=seconds)
         self.open(route)
         self.reload()
 
@@ -46,33 +36,66 @@ class Camera(Screen):
         """`whole` は、画面の縦幅を内容に合わせて全体を写す。"""
         width, height = self.size
         self.page.evaluate("document.fonts.ready.then(() => true)")
+        # 色や大きさが変わる途中を写さない。回り続ける印などは待たない
+        self.page.wait(
+            "document.getAnimations().every((a) =>"
+            " a.playState !== 'running' || a.effect.getComputedTiming().iterations === Infinity)",
+            message="動きが止まる",
+        )
         if whole:
             self.page.evaluate("window.scrollTo(0, 0)")
             # 会話欄のように、画面の縦幅に合わせて伸びる部分があるため、収まるまで合わせ直す
             shown = height
             while (needed := self.page.evaluate("document.documentElement.scrollHeight")) > shown:
                 shown = needed
-                self.view(width, shown)
+                self.resize(width, shown)
         self.page.screenshot(FOLDER / f"{name}.png")
         if whole:
-            self.view(width, height)
+            self.resize(width, height)
         assert not self.problems, self.problems
         print(f"{name}.png", flush=True)
 
-    def view(self, width: int, height: int) -> None:
+    def resize(self, width: int, height: int) -> None:
         self.page.viewport(width, height)
+
+    def start(self, service: str) -> None:
+        """そのAIを使えるようにして、入力画面を開く。"""
+        self.ready(service)
+        self.caught_up(self.server.post("demo/advance", seconds=HALF_HOUR)["state"])
+        self.open(f"ai/{service}")
+
+    def compare(self, service: str, number: int, name: str) -> None:
+        """入力はそのままで、「簡易」と「詳細」を続けて写す。"""
+        for place, view in enumerate(("simple", "detail")):
+            self.view(service, view)
+            self.shoot(f"{number + place}-{name}-{view}", whole=True)
+        self.view(service, "simple")
+
+    def center(self, selector: str) -> None:
+        self.page.evaluate(
+            f"document.querySelector('{selector}').scrollIntoView({{ block: 'center' }})"
+        )
+
+    def quiet(self) -> None:
+        """知らせが消えるまで待つ。"""
+        self.page.wait("!document.querySelector('.toast')", timeout=20)
 
 
 class PhoneCamera(Camera):
     size = (390, 844)
 
-    def view(self, width: int, height: int) -> None:
+    def resize(self, width: int, height: int) -> None:
         self.page.viewport(width, height, mobile=True, scale=2)
+
+
+def sample(folder: Path, name: str, source: str) -> Path:
+    """同梱の見本を、手元のファイルらしい名前で用意する。"""
+    return Path(shutil.copy(SAMPLES / source, folder / name))
 
 
 def switching(camera: Camera, _: Path) -> None:
     camera.shoot("01-home", whole=True)
-    camera.ready("chat_ready")
+    camera.prepared("chat_ready")
     camera.act("start-image")
     camera.see("終了して", "dialog")
     camera.shoot("02-switch-dialog")
@@ -80,38 +103,37 @@ def switching(camera: Camera, _: Path) -> None:
     camera.page.wait("document.querySelector('.steps .step-active')?.innerText.includes('VRAM')")
     camera.shoot("03-switching", whole=True)
     camera.see("画像生成画面を開く", ".now-main", timeout=25)
-    camera.page.wait("!document.querySelector('.toast')", timeout=20)
+    camera.quiet()
     camera.shoot("04-home-ready", whole=True)
 
 
 def failures(camera: Camera, _: Path) -> None:
-    camera.ready("vram_error")
+    camera.prepared("vram_error")
     camera.shoot("05-error-vram", whole=True)
     camera.go("ログ・復旧")
     camera.shoot("06-logs", whole=True)
-    camera.ready("monitor_lost")
+    camera.prepared("monitor_lost")
     camera.shoot("07-monitor-lost", whole=True)
 
 
 def stopping(camera: Camera, _: Path) -> None:
-    camera.ready("image_busy", seconds=0)
+    camera.prepared("image_busy", seconds=0)
     camera.act("start-tts")
     camera.see("完了を待って切り替える", "dialog")
     camera.shoot("08-busy-dialog")
-    camera.ready("unsaved")
+    camera.prepared("unsaved")
     camera.act("stop-pod")
     camera.see("保存せずに停止し", "dialog")
     camera.shoot("09-stop-dialog")
-    camera.ready("pod_stopped")
+    camera.prepared("pod_stopped")
     camera.shoot("10-pod-stopped", whole=True)
-    camera.ready("idle_notice", seconds=0)
+    camera.prepared("idle_notice", seconds=0)
     camera.shoot("11-idle-notice")
 
 
 def working(camera: Camera, folder: Path) -> None:
-    photo = folder / "旅行の写真.png"
-    shutil.copy(SAMPLES / "landscape_1.png", photo)
-    camera.ready("chat_ready", "ai/chat")
+    photo = sample(folder, "旅行の写真.png", "images/landscape_1.png")
+    camera.prepared("chat_ready", "ai/chat")
     camera.page.set_files("#chat-images", [photo])
     camera.type("#chat-message", "この写真の雰囲気に合う、短い紹介文を書いてください。")
     camera.act("submit-chat")
@@ -128,7 +150,7 @@ def working(camera: Camera, folder: Path) -> None:
     camera.type("#image-instruction", "空を明るい昼間にしてください。")
     camera.act("submit-image")
     camera.see("デモ結果 画像編集", ".results", timeout=25)
-    camera.page.wait("!document.querySelector('.toast')", timeout=20)
+    camera.quiet()
     camera.shoot("13-image", whole=True)
     camera.go("ファイル")
     camera.shoot("14-files", whole=True)
@@ -138,26 +160,153 @@ def working(camera: Camera, folder: Path) -> None:
 
 
 def phone(camera: Camera, _: Path) -> None:
-    camera.ready("chat_ready")
+    camera.prepared("chat_ready")
     camera.shoot("16-phone-home")
     camera.act("start-image")
     camera.see("終了して", "dialog")
     camera.shoot("17-phone-switch-dialog")
-    camera.ready("vram_error")
+    camera.prepared("vram_error")
     camera.shoot("18-phone-error")
-    camera.ready("unsaved")
+    camera.prepared("unsaved")
     camera.act("stop-pod")
     camera.see("保存せずに停止し", "dialog")
     camera.shoot("19-phone-stop-dialog")
+
+
+# --- 第2回：同じ入力のままの「簡易」と「詳細」 ----------------------------------
+
+
+def words(camera: Camera, folder: Path) -> None:
+    camera.start("chat")
+    photo = sample(folder, "旅行の写真.png", "images/landscape_1.png")
+    camera.page.set_files("#chat-images", [photo])
+    camera.type("#chat-message", "この写真の雰囲気に合う、短い紹介文を書いてください。")
+    camera.compare("chat", 20, "chat")
+    camera.start("tts")
+    camera.type("#tts-text", "本日はお越しいただき、ありがとうございます。まもなく開演です。")
+    camera.compare("tts", 22, "tts")
+
+
+def pictures(camera: Camera, folder: Path) -> None:
+    camera.start("image")
+    camera.type("#image-prompt", "湖のほとりの山並み。夕暮れ、水彩画のような色合い。")
+    camera.compare("image", 24, "image-new")
+    camera.choose("image-mode", "edit")
+    photo = sample(folder, "旅行の写真.png", "images/landscape_1.png")
+    camera.page.set_files("#image-source", [photo])
+    camera.type("#image-instruction", "空を明るい昼間にしてください。湖と山はそのままにしてください。")
+    camera.compare("image", 26, "image-edit")
+
+
+def sounds(camera: Camera, folder: Path) -> None:
+    camera.start("music")
+    camera.type("#music-description", "静かなピアノと弦楽器。朝の散歩に合う、ゆったりした曲。")
+    camera.type("#music-lyrics", "朝の光が 窓をたたく\n新しい道を 歩きだそう")
+    camera.compare("music", 28, "music")
+    camera.start("score")
+    camera.page.set_files("#score-source", [sample(folder, "練習の録音.wav", "audio/music_1.wav")])
+    camera.compare("score", 30, "score")
+
+
+def changes(camera: Camera, _: Path) -> None:
+    # 詳細で変えた値は、簡易へ戻っても使われる。そのことと、送る内容を確かめられる
+    camera.start("image")
+    camera.type("#image-prompt", "湖のほとりの山並み。夕暮れ、水彩画のような色合い。")
+    camera.view("image", "detail")
+    camera.fill("#image-steps", "30")
+    camera.choose("image-seed-auto", "fixed")
+    camera.view("image", "simple")
+    camera.click(".run-settings summary")
+    camera.shoot("32-changed-simple", whole=True)
+    # 簡易では見えない項目に誤りがあると、詳細が開き、直す項目へ案内される
+    camera.start("tts")
+    camera.type("#tts-text", "本日はお越しいただき、ありがとうございます。まもなく開演です。")
+    camera.view("tts", "detail")
+    camera.fill("#tts-speed", "9")
+    camera.view("tts", "simple")
+    camera.act("submit-tts")
+    camera.see("読み上げ速度", ".problems")
+    camera.center(".problems")
+    camera.shoot("33-mistakes")
+    camera.click(".problems button")
+    camera.page.wait("document.activeElement.id === 'tts-speed'")
+    camera.click("#tts-speed-row .more summary")
+    camera.center("#tts-speed-row")
+    camera.shoot("34-mistake-and-explanation")
+
+
+# --- 第2回：配色とスマートフォンの幅 ------------------------------------------
+
+
+def dark(camera: Camera, folder: Path) -> None:
+    camera.prepared("chat_ready")
+    camera.theme("dark")
+    camera.shoot("35-dark-home", whole=True)
+    camera.act("theme")
+    camera.shoot("36-dark-menu")
+    camera.page.press("Escape")
+
+    camera.start("chat")
+    camera.view("chat", "detail")
+    camera.fill("#chat-temperature", "0.7")
+    camera.page.set_files("#chat-images", [sample(folder, "旅行の写真.png", "images/landscape_1.png")])
+    camera.type("#chat-message", "この写真の雰囲気に合う、短い紹介文を書いてください。")
+    camera.act("submit-chat")
+    camera.see("定型文です。", ".messages")
+    camera.click(".messages summary")
+    camera.quiet()
+    camera.page.evaluate("document.querySelector('.messages').scrollTo(0, 0)")
+    camera.shoot("37-dark-chat-detail", whole=True)
+
+    camera.prepared("unsaved", "ai/image")
+    camera.view("image", "detail")
+    camera.shoot("38-dark-image-detail", whole=True)
+    camera.open()
+    camera.act("stop-pod")
+    camera.see("保存せずに停止し", "dialog")
+    camera.shoot("39-dark-stop-dialog")
+    camera.prepared("initial", "settings")
+    camera.shoot("40-dark-settings", whole=True)
+
+
+def phone_detail(camera: Camera, _: Path) -> None:
+    camera.start("image")
+    camera.type("#image-prompt", "湖のほとりの山並み。夕暮れ、水彩画のような色合い。")
+    camera.view("image", "detail")
+    camera.page.evaluate("document.querySelector('.card-head').scrollIntoView(); window.scrollBy(0, -130)")
+    camera.shoot("41-phone-detail")
+    camera.click("#image-steps-row .more summary")
+    camera.center("#image-steps-row")
+    camera.shoot("42-phone-detail-item")
+    camera.act("theme")
+    camera.shoot("43-phone-menu")
+    camera.click('.theme-menu input[value="dark"]')
+    camera.page.wait("!document.querySelector('.theme-menu').matches(':popover-open')")
+    camera.center("#image-steps-row")
+    camera.shoot("44-phone-dark-detail-item")
+    camera.fill("#image-steps", "30")
+    camera.click(".run-settings summary")
+    camera.center(".run-settings")
+    camera.shoot("45-phone-dark-run-settings")
+    camera.prepared("unsaved")
+    camera.act("stop-pod")
+    camera.see("保存せずに停止し", "dialog")
+    camera.shoot("46-phone-dark-stop-dialog")
+
+
+SCENES = (
+    switching, failures, stopping, working, phone,
+    words, pictures, sounds, changes, dark, phone_detail,
+)  # fmt: skip
 
 
 def take(scene: Callable[[Camera, Path], None]) -> None:
     server = AppServer()
     try:
         with Chrome() as chrome, tempfile.TemporaryDirectory() as folder:
-            kind = PhoneCamera if scene is phone else Camera
-            camera = kind(chrome.new_page(), server.url)
-            camera.view(*camera.size)
+            kind = PhoneCamera if scene in (phone, phone_detail) else Camera
+            camera = kind(chrome.new_page(), server)
+            camera.resize(*camera.size)
             camera.open()
             camera.see("起動中のAIはありません")
             scene(camera, Path(folder))
@@ -167,8 +316,8 @@ def take(scene: Callable[[Camera, Path], None]) -> None:
 
 def main() -> None:
     FOLDER.mkdir(parents=True, exist_ok=True)
-    with ThreadPoolExecutor(5) as pool:
-        list(pool.map(take, (switching, failures, stopping, working, phone)))
+    with ThreadPoolExecutor(6) as pool:
+        list(pool.map(take, SCENES))
 
 
 if __name__ == "__main__":

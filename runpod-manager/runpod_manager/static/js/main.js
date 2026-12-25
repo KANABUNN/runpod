@@ -11,6 +11,7 @@ import { SettingsView } from './views/settings.js';
 import { followMessages } from './views/chat.js';
 import { ToolsPanel } from './panels/tools.js';
 import { closeDialog, noteActivity, toast } from './actions.js';
+import { applyTheme } from './theme.js';
 import { startPolling } from './api.js';
 import { service, store, subscribe, update } from './store.js';
 import { countdown } from './lib/format.js';
@@ -29,7 +30,7 @@ const VIEWS = {
 
 function readRoute() {
   const [page, id] = location.hash.replace(/^#\/?/, '').split('/');
-  if (page === 'ai' && id && id in store.ui.drafts) return { page: 'service', service: id };
+  if (page === 'ai' && id && id in store.ui.detail) return { page: 'service', service: id };
   return { page: page in VIEWS ? page : 'home', service: null };
 }
 
@@ -126,6 +127,7 @@ function announce({ server }) {
 const root = document.getElementById('app');
 
 subscribe((state) => {
+  applyTheme();
   render(h(App), root);
   followMessages();
   document.title = pageTitle();

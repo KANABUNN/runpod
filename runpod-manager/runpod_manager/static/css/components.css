@@ -246,6 +246,15 @@ a.button-primary:hover {
   margin-top: 4px;
 }
 
+.note-warn {
+  background: var(--warn-soft);
+  color: var(--ink);
+}
+
+.note-warn .icon {
+  color: var(--warn);
+}
+
 .note-cost {
   background: var(--warn-soft);
   color: var(--ink);
@@ -493,8 +502,7 @@ a.button-primary:hover {
 }
 
 .field-head label,
-.pills legend,
-.source-title {
+.pills legend {
   font-size: 0.9375rem;
   font-weight: 700;
 }
@@ -523,6 +531,8 @@ a.button-primary:hover {
 }
 
 textarea,
+select,
+input[type="text"],
 input[type="number"] {
   width: 100%;
   min-height: 44px;
@@ -544,6 +554,8 @@ textarea::placeholder {
 }
 
 textarea:focus-visible,
+select:focus-visible,
+input[type="text"]:focus-visible,
 input[type="number"]:focus-visible {
   border-color: var(--focus);
   outline-width: 2px;
@@ -610,7 +622,7 @@ input[type="checkbox"]:not([role="switch"]) {
   cursor: pointer;
 }
 
-.pill span {
+.pill > span {
   display: flex;
   align-items: center;
   min-height: 44px;
@@ -621,7 +633,7 @@ input[type="checkbox"]:not([role="switch"]) {
   font-size: 0.9375rem;
 }
 
-.pill:hover span {
+.pill:hover > span {
   background: var(--sunken);
 }
 
@@ -819,7 +831,7 @@ input[type="checkbox"]:not([role="switch"]) {
 }
 
 .dialog::backdrop {
-  background: rgb(10 18 26 / 0.58);
+  background: var(--backdrop);
 }
 
 .dialog-danger {

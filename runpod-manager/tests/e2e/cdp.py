@@ -12,13 +12,21 @@ import shutil
 import socket
 import struct
 import subprocess
+import sys
 import tempfile
+import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
 BLOCK_EXTERNAL = "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1"
+START_SECONDS = 30
+
+
+class ChromeUnavailable(RuntimeError):
+    """Chromeを起動できない、接続が切れたなど、画面の良し悪しとは別の、試験環境の問題。"""
 
 
 def find_chrome() -> str | None:
@@ -40,7 +48,10 @@ class WebSocket:
     def __init__(self, url: str) -> None:
         parts = urlsplit(url)
         assert parts.hostname and parts.port
-        self._socket = socket.create_connection((parts.hostname, parts.port), timeout=30)
+        try:
+            self._socket = socket.create_connection((parts.hostname, parts.port), timeout=30)
+        except OSError as error:
+            raise ChromeUnavailable(f"Chromeの操作用の接続を開けません：{error}") from error
         self._buffer = b""
         key = base64.b64encode(os.urandom(16)).decode()
         self._socket.sendall(
@@ -54,7 +65,7 @@ class WebSocket:
             self._buffer += self._socket.recv(4096)
         head, self._buffer = self._buffer.split(b"\r\n\r\n", 1)
         if b" 101 " not in head.split(b"\r\n", 1)[0]:
-            raise ConnectionError(head.decode(errors="replace"))
+            raise ChromeUnavailable(f"Chromeが操作用の接続を断りました：{head.decode(errors='replace')}")
 
     def send(self, text: str) -> None:
         data = text.encode("utf-8")
@@ -82,7 +93,7 @@ class WebSocket:
             data = self._read(size)
             opcode = first & 0x0F
             if opcode == 0x8:
-                raise ConnectionError("Chromeとの接続が閉じられました。")
+                raise ChromeUnavailable("Chromeが操作用の接続を閉じました。")
             if opcode in (0x0, 0x1, 0x2):
                 message += data
                 if first & 0x80:
@@ -90,9 +101,12 @@ class WebSocket:
 
     def _read(self, size: int) -> bytes:
         while len(self._buffer) < size:
-            chunk = self._socket.recv(65536)
+            try:
+                chunk = self._socket.recv(65536)
+            except OSError as error:
+                raise ChromeUnavailable(f"Chromeからの応答がありません：{error}") from error
             if not chunk:
-                raise ConnectionError("Chromeとの接続が切れました。")
+                raise ChromeUnavailable("Chromeとの接続が切れました。")
             self._buffer += chunk
         data, self._buffer = self._buffer[:size], self._buffer[size:]
         return data
@@ -105,7 +119,12 @@ class Chrome:
     def __init__(self) -> None:
         path = find_chrome()
         if path is None:
-            raise FileNotFoundError("Chromeが見つかりません。")
+            raise ChromeUnavailable("このPCにChromeが見つかりません。")
+        extra = []
+        if sys.platform == "linux":
+            extra.append("--disable-dev-shm-usage")  # コンテナーでは共有メモリーが足りないことがある
+            if os.geteuid() == 0:
+                extra.append("--no-sandbox")  # 管理者で動かすと、これがないと起動しない
         self._profile = tempfile.mkdtemp(prefix="runpod-manager-e2e-")
         self._process = subprocess.Popen(
             [
@@ -121,29 +140,38 @@ class Chrome:
                 "--disable-sync",
                 "--force-device-scale-factor=1",
                 "--lang=ja",
+                "--no-proxy-server",
                 BLOCK_EXTERNAL,
+                *extra,
                 "about:blank",
             ],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
-        self._port = self._wait_for_port()
+        try:
+            self._port = self._wait_for_port()
+        except ChromeUnavailable:
+            self.close()
+            raise
 
     def _wait_for_port(self) -> int:
         file = Path(self._profile) / "DevToolsActivePort"
-        for _ in range(200):
+        end = time.monotonic() + START_SECONDS
+        while time.monotonic() < end:
             if file.is_file() and (lines := file.read_text().splitlines()):
                 return int(lines[0])
-            if self._process.poll() is not None:
-                break
+            if (code := self._process.poll()) is not None:
+                raise ChromeUnavailable(f"Chromeが起動の途中で終了しました（終了コード {code}）。")
             time.sleep(0.05)
-        raise RuntimeError("Chromeを起動できませんでした。")
+        raise ChromeUnavailable(f"Chromeが{START_SECONDS}秒以内に起動しませんでした。")
 
     def _ask(self, method: str, path: str) -> dict[str, Any]:
         connection = http.client.HTTPConnection("127.0.0.1", self._port, timeout=10)
         try:
             connection.request(method, path)
             return json.loads(connection.getresponse().read())
+        except (OSError, http.client.HTTPException) as error:
+            raise ChromeUnavailable(f"起動したChromeに接続できません：{error}") from error
         finally:
             connection.close()
 
@@ -187,6 +215,8 @@ _KEYS = {
     "ArrowUp": (38, ""),
     "ArrowRight": (39, ""),
     "ArrowLeft": (37, ""),
+    "Backspace": (8, ""),
+    "a": (65, "a"),
 }
 
 
@@ -230,9 +260,11 @@ class Page:
             "Emulation.setEmulatedMedia",
             features=[{"name": "prefers-color-scheme", "value": value}],
         )
+        self.wait(f"matchMedia('(prefers-color-scheme: {value})').matches")
 
     def goto(self, url: str) -> None:
-        self.call("Page.navigate", url=url)
+        if problem := self.call("Page.navigate", url=url).get("errorText"):
+            raise PageError(f"{url} を開けません：{problem}")
         self.wait("document.readyState === 'complete'")
 
     def reload(self) -> None:
@@ -279,6 +311,19 @@ class Page:
             time.sleep(0.05)
         raise PageError(f"{timeout:g}秒待っても条件を満たしません：{message or condition}")
 
+    def spoken(self, selector: str) -> list[dict[str, str]]:
+        """読み上げソフトに伝わる、部品の種類・名前・説明。"""
+        document = self.call("DOM.getDocument")["root"]["nodeId"]
+        node = self.call("DOM.querySelector", nodeId=document, selector=selector)["nodeId"]
+        if not node:
+            raise PageError(f"見つかりません：{selector}")
+        nodes = self.call("Accessibility.queryAXTree", nodeId=node)["nodes"]
+        return [
+            {part: str(n.get(part, {}).get("value", "")) for part in ("role", "name", "description")}
+            for n in nodes
+            if not n["ignored"]
+        ]
+
     # --- 操作 ---------------------------------------------------------
 
     def click_at(self, x: float, y: float) -> None:
@@ -287,18 +332,25 @@ class Page:
                 "Input.dispatchMouseEvent", type=kind, x=x, y=y, button="left", clickCount=1
             )
 
+    def tap_at(self, x: float, y: float) -> None:
+        """指で触れる。`viewport(..., mobile=True)` のときだけ使える。"""
+        self.call("Input.dispatchTouchEvent", type="touchStart", touchPoints=[{"x": x, "y": y}])
+        self.call("Input.dispatchTouchEvent", type="touchEnd", touchPoints=[])
+
     def press(self, key: str, *, ctrl: bool = False, shift: bool = False) -> None:
         code, text = _KEYS[key]
         modifiers = (2 if ctrl else 0) | (8 if shift else 0)
         common = {
             "key": key,
-            "code": "Space" if key == " " else key,
+            "code": {" ": "Space", "a": "KeyA"}.get(key, key),
             "windowsVirtualKeyCode": code,
             "modifiers": modifiers,
         }
         down = {**common, "type": "keyDown" if text and not ctrl else "rawKeyDown"}
         if text and not ctrl:
             down["text"] = text
+        if key == "a" and ctrl:
+            down["commands"] = ["selectAll"]
         self.call("Input.dispatchKeyEvent", **down)
         self.call("Input.dispatchKeyEvent", **common, type="keyUp")
 
@@ -314,3 +366,46 @@ class Page:
         if not node:
             raise PageError(f"ファイル選択欄がありません：{selector}")
         self.call("DOM.setFileInputFiles", nodeId=node, files=[str(f) for f in files])
+
+
+# --- 試験環境の確認 ----------------------------------------------------
+
+
+class _Probe(BaseHTTPRequestHandler):
+    def do_GET(self) -> None:
+        body = b"<!doctype html><title>probe</title><script>window.ready = 1 + 1</script>"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *_: Any) -> None:
+        pass
+
+
+def environment_problem() -> str | None:
+    """この環境で画面の試験ができない理由。できるなら None。
+
+    管理画面とは関係のない小さなページだけを使う。ここで失敗すれば試験環境の問題、
+    ここを通ってから失敗すれば、画面か試験の問題だと切り分けられる。
+    """
+    with ThreadingHTTPServer(("127.0.0.1", 0), _Probe) as server:
+        threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True).start()
+        try:
+            with Chrome() as chrome:
+                page = chrome.new_page()
+                page.goto(f"http://127.0.0.1:{server.server_port}/")
+                page.wait("window.ready === 2", timeout=10, message="JavaScriptが動く")
+                enough = "CSS.supports('color', 'light-dark(red, blue)') && 'popover' in HTMLElement.prototype"
+                if not page.evaluate(enough):
+                    return f"{chrome.version} は古く、この画面に必要な機能がありません（123以降が必要）。"
+        except (ChromeUnavailable, PageError) as error:
+            return str(error)
+        finally:
+            server.shutdown()
+    return None
+
+
+if __name__ == "__main__":
+    print(environment_problem() or "Chromeを使う試験を実行できる環境です。")

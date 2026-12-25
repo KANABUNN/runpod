@@ -150,7 +150,7 @@ class Handler(BaseHTTPRequestHandler):
             self._discard_body()
             self._send_error(exc.status, exc.code, exc.message)
         except CommandError as exc:
-            self._send_error(HTTPStatus(exc.status), exc.code, exc.message)
+            self._send_error(HTTPStatus(exc.status), exc.code, exc.message, exc.field)
 
     def _discard_body(self) -> None:
         """断るときに、届いた内容を読み捨てる。
@@ -223,7 +223,10 @@ class Handler(BaseHTTPRequestHandler):
         file = self.server.static_index.get(path)
         if file is None:
             raise HttpError(HTTPStatus.NOT_FOUND, "NOT_FOUND", "ページが見つかりません。")
-        self._send(HTTPStatus.OK, STATIC_TYPES[file.suffix], file.read_bytes())
+        data = file.read_bytes()
+        if file.suffix == ".html":
+            data = self.server.api.appearance.paint(data)
+        self._send(HTTPStatus.OK, STATIC_TYPES[file.suffix], data)
 
     def _send_file(self, content: FileContent, query: str) -> None:
         headers = {"Accept-Ranges": "bytes"}
@@ -276,7 +279,8 @@ class Handler(BaseHTTPRequestHandler):
             )
         try:
             return json.loads(body)
-        except (UnicodeDecodeError, json.JSONDecodeError):
+        # 文字化け、JSONでない文字列、桁の多すぎる数、深すぎる入れ子
+        except (ValueError, RecursionError):
             raise HttpError(
                 HTTPStatus.BAD_REQUEST, "BAD_REQUEST", "送信内容を読み取れません。"
             ) from None
@@ -295,8 +299,12 @@ class Handler(BaseHTTPRequestHandler):
         data = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         self._send(status, "application/json; charset=utf-8", data)
 
-    def _send_error(self, status: HTTPStatus, code: str, message: str) -> None:
-        self._send_json({"error": {"code": code, "message": message}}, status)
+    def _send_error(
+        self, status: HTTPStatus, code: str, message: str, field: str | None = None
+    ) -> None:
+        # field は、入力項目の誤りのときだけ付ける
+        extra = {} if field is None else {"field": field}
+        self._send_json({"error": {"code": code, "message": message, **extra}}, status)
 
     def _send(
         self,

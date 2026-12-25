@@ -40,6 +40,7 @@ from .content import (
     ChatMessage,
     chat_reply,
     conversation_markdown,
+    no_sample_note,
     read_asset,
     sample_for,
 )
@@ -162,6 +163,7 @@ class _Job:
     finished_at: datetime | None = None
     code: str | None = None
     raw: str | None = None
+    note: str | None = None
 
     @property
     def progress(self) -> float:
@@ -196,6 +198,7 @@ class _File:
     title: str | None = None
     media: str | None = None
     preview: dict[str, Any] | None = None
+    job: str | None = None
     data: bytes | None = field(default=None, repr=False)
 
 
@@ -319,6 +322,8 @@ class SimulatedBackend:
             finished_at=job.finished_at,
             code=job.code,
             raw=job.raw,
+            settings=job.request.settings,
+            note=job.note,
         )
 
     @staticmethod
@@ -336,6 +341,7 @@ class SimulatedBackend:
             title=f.title,
             media=f.media,
             preview=f.preview,
+            job=f.job,
         )
 
     def _persistent_files(self) -> tuple[FileReading, ...]:
@@ -602,6 +608,9 @@ class SimulatedBackend:
 
     def _add_output(self, job: _Job) -> None:
         sample = sample_for(job.request)
+        if sample is None:
+            job.note = no_sample_note(job.request)
+            return
         data = read_asset(sample.asset)
         file_id = self._next_id("file")
         stamp = f"{self._clock.wall_now():%Y%m%d-%H%M%S}"
@@ -621,6 +630,7 @@ class SimulatedBackend:
             title=job.request.title,
             media=sample.media,
             preview=sample.preview,
+            job=job.id,
             data=data,
         )
 

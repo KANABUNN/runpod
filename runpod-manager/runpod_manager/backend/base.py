@@ -17,7 +17,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any, Protocol
 
-from ..core.forms import InputFile, JobRequest
+from ..core.forms import InputFile, JobRequest, SettingLine
 
 
 class MonitorUnavailable(Exception):
@@ -119,6 +119,10 @@ class JobReading:
     finished_at: datetime | None = None
     code: str | None = None
     raw: str | None = None
+    # 受け付けた時点の設定。待っている間に画面で何を変えても変わらない
+    settings: tuple[SettingLine, ...] = ()
+    # 結果についての補足
+    note: str | None = None
 
 
 @dataclass(frozen=True)
@@ -145,6 +149,8 @@ class FileReading:
     title: str | None = None
     media: str | None = None
     preview: dict[str, Any] | None = None
+    # どの依頼の結果か
+    job: str | None = None
 
 
 @dataclass(frozen=True)

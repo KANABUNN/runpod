@@ -34,6 +34,9 @@ PRESET_LABELS = {
     "pod_stopped": "Pod停止済み",
 }
 
+# 「試験手順」に並べる合格条件の番号
+SCENARIOS = tuple(f"T{number:02d}" for number in range(1, 16))
+
 _IMAGE_REQUEST = {"mode": "new", "prompt": "湖のほとりの山並み、夕暮れ", "size": "landscape"}
 
 
@@ -54,16 +57,17 @@ class DemoTools:
             "pod_unconfirmed": self._pod_unconfirmed,
             "pod_stopped": self._pod_stopped,
         }
-        # 合格条件 T01〜T08 の手順を始める前の状態
+        # 手順を始める前の状態。ここにないものは、初期化しただけの状態から始める
         self._scenarios: dict[str, Callable[[], None]] = {
-            "T01": lambda: None,
-            "T02": lambda: None,
             "T03": self._scenario_image_ready_held,
             "T04": lambda: self._start("chat"),
             "T05": self._scenario_billing,
             "T06": self._scenario_idle,
-            "T07": lambda: None,
             "T08": lambda: self._start("chat"),
+            "T11": self._scenario_image_ready_held,
+            "T12": lambda: self._start("tts"),
+            "T14": self._unsaved,
+            "T15": self._idle_notice,
         }
 
     # --- 時計 ---------------------------------------------------------
@@ -174,7 +178,7 @@ class DemoTools:
 
     def prepare_scenario(self, scenario: str) -> Outcome:
         self.runtime.reset()
-        self._scenarios[scenario]()
+        self._scenarios.get(scenario, lambda: None)()
         return Outcome("accepted", f"{scenario} の準備ができました。")
 
     def _start(self, service_id: str) -> None:
