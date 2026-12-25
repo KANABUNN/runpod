@@ -1,0 +1,513 @@
+/* 入力項目：簡易と詳細の切り替え、項目ごとの説明、使う設定の一覧 */
+
+/* --- 2つから1つを選ぶ切り替え --- */
+
+.segments {
+  display: inline-flex;
+  min-width: 0;
+  margin: 0;
+  padding: 3px;
+  border: 1px solid var(--control);
+  border-radius: 10px;
+  background: var(--sunken);
+}
+
+.segment {
+  position: relative;
+}
+
+.segment input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.segment span {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 38px;
+  padding: 4px 16px 4px 10px;
+  border: 2px solid transparent;
+  border-radius: 7px;
+  color: var(--ink-2);
+  font-size: 0.9375rem;
+  white-space: nowrap;
+}
+
+.segment:hover span {
+  color: var(--ink);
+}
+
+.segment span::before {
+  width: 0.9em;
+  height: 0.5em;
+  margin: -0.25em 6px 0 0;
+  border: solid transparent;
+  border-width: 0 0 2.5px 2.5px;
+  transform: rotate(-45deg);
+  content: "";
+}
+
+.segment input:checked + span {
+  border-color: var(--primary);
+  background: var(--surface);
+  color: var(--primary);
+  font-weight: 700;
+}
+
+.segment input:checked + span::before {
+  border-color: currentcolor;
+}
+
+.segment input:focus-visible + span {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+/* --- 1つの項目 --- */
+
+.item {
+  display: grid;
+  align-content: start;
+  gap: 6px;
+  min-width: 0;
+}
+
+.item-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 10px;
+}
+
+.item-name {
+  font-size: 0.9375rem;
+  font-weight: 700;
+}
+
+.item-head .field-counter,
+.item-head .button {
+  margin-left: auto;
+}
+
+.item-head .field-counter + .button {
+  margin-left: 0;
+}
+
+.item-head .button {
+  min-height: 32px;
+}
+
+.item-summary,
+.item-note {
+  color: var(--ink-2);
+  font-size: 0.9375rem;
+}
+
+.item-example,
+.item-range {
+  color: var(--ink-3);
+  font-size: 0.875rem;
+}
+
+.item-reason {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+  padding: 8px 12px;
+  border-radius: var(--radius-small);
+  background: var(--sunken);
+  color: var(--ink-2);
+  font-size: 0.875rem;
+}
+
+.item-error :is(textarea, select, .stepper input) {
+  border-color: var(--error);
+  outline-color: var(--error);
+}
+
+/* 幅を取る説明付きの候補。選んだものは枠と印でも分かるようにする */
+.pill-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 216px), 1fr));
+}
+
+.pill-cards .pill > span {
+  display: grid;
+  align-content: start;
+  gap: 2px;
+  height: 100%;
+  padding: 9px 14px 10px;
+  border-radius: var(--radius-small);
+}
+
+.pill-cards .pill input:checked + span {
+  padding: 8px 13px 9px;
+}
+
+.pill-cards .pill input:checked + span::before {
+  position: absolute;
+  top: 17px;
+  right: 6px;
+}
+
+.pill-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pill-cards .pill-label {
+  padding-right: 20px;
+  font-weight: 700;
+}
+
+.pill-note {
+  color: var(--ink-2);
+  font-size: 0.875rem;
+  font-weight: 400;
+  line-height: 1.55;
+}
+
+.pill input:disabled {
+  cursor: not-allowed;
+}
+
+.pill input:disabled + span {
+  border-color: var(--line);
+  background: var(--off-soft);
+  color: var(--ink-3);
+}
+
+/* --- 数値 --- */
+
+.item-control {
+  display: grid;
+  align-content: start;
+  justify-items: start;
+  gap: 8px;
+}
+
+.stepper {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+}
+
+.stepper input {
+  width: 7em;
+  min-width: 0;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 桁の多い番号を入れる欄。「−」「＋」がない分、幅を取る */
+.stepper-wide input {
+  width: 10em;
+}
+
+.step-button {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border: 1px solid var(--control);
+  border-radius: var(--radius-small);
+  background: var(--surface);
+}
+
+.step-button:hover:enabled {
+  border-color: var(--ink-2);
+  background: var(--sunken);
+}
+
+.step-button:disabled {
+  border-color: var(--line);
+  background: var(--off-soft);
+  color: var(--ink-3);
+}
+
+.item-unit {
+  color: var(--ink-2);
+  font-size: 0.9375rem;
+  white-space: nowrap;
+}
+
+.item-auto {
+  color: var(--ink-2);
+  font-size: 0.9375rem;
+}
+
+.item-range {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 16px;
+}
+
+.item-trend {
+  display: grid;
+  align-content: start;
+  gap: 4px;
+  color: var(--ink-2);
+  font-size: 0.9375rem;
+}
+
+.item-trend li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 6px;
+}
+
+.item-trend .icon {
+  margin-top: 5px;
+  color: var(--primary);
+}
+
+.item-trend strong {
+  margin-right: 0.6em;
+  color: var(--ink);
+}
+
+/* --- 詳細説明と、使う設定の一覧 --- */
+
+.more > summary,
+.run-settings > summary {
+  width: fit-content;
+  padding: 4px 0;
+  color: var(--primary);
+  font-size: 0.875rem;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.more-body {
+  display: grid;
+  gap: 8px;
+  padding: 10px 14px;
+  border-radius: var(--radius-small);
+  background: var(--sunken);
+  font-size: 0.9375rem;
+}
+
+.more-body dl {
+  display: grid;
+  gap: 4px;
+  color: var(--ink-2);
+  font-size: 0.875rem;
+}
+
+.more-body dl > div {
+  display: grid;
+  grid-template-columns: 6em minmax(0, 1fr);
+  gap: 0 8px;
+}
+
+.more-body dt {
+  color: var(--ink-3);
+}
+
+.setting-list {
+  display: grid;
+  margin-top: 4px;
+  border-top: 1px solid var(--line);
+  font-size: 0.875rem;
+}
+
+.setting-list > div {
+  display: grid;
+  grid-template-columns: minmax(7em, 2fr) minmax(0, 3fr);
+  gap: 4px 12px;
+  padding: 6px 2px;
+  border-bottom: 1px solid var(--line);
+}
+
+.setting-list dt {
+  color: var(--ink-3);
+}
+
+.setting-list dd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 8px;
+}
+
+.setting-changed dd > span:first-child {
+  font-weight: 700;
+}
+
+.tag-changed {
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+
+/* --- 詳細設定のまとまり --- */
+
+.detail {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+  container: detail / inline-size;
+}
+
+.job-form .detail {
+  padding-top: 18px;
+  border-top: 2px solid var(--line);
+}
+
+.detail-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+}
+
+.detail-head h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 1.125rem;
+  outline: none;
+}
+
+.detail-head h3 .icon {
+  color: var(--ink-3);
+}
+
+.detail-head .button {
+  min-height: 40px;
+  margin-left: auto;
+  padding: 4px 14px;
+  font-size: 0.875rem;
+}
+
+.detail > .item {
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+
+.detail .item-name {
+  font-size: 1rem;
+}
+
+/* 幅があるときは、読む説明を左、動かす部分を右に置く */
+@container detail (width >= 560px) {
+  .detail > .item-number {
+    grid-template-areas:
+      "head head"
+      "summary control"
+      "trend control"
+      "error error"
+      "more more";
+    grid-template-rows: auto auto 1fr;
+    grid-template-columns: minmax(0, 1fr) 286px;
+    column-gap: 24px;
+  }
+
+  .item-number > .item-head {
+    grid-area: head;
+  }
+
+  .item-number > .item-summary {
+    grid-area: summary;
+  }
+
+  .item-number > .item-control {
+    grid-area: control;
+  }
+
+  .item-number > .item-trend {
+    grid-area: trend;
+  }
+
+  .item-number > .field-message {
+    grid-area: error;
+  }
+
+  .item-number > .more {
+    grid-area: more;
+  }
+}
+
+/* --- 簡易に戻したときの案内と、実行できなかった理由 --- */
+
+.hidden-settings {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 10px 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--primary);
+  border-radius: var(--radius-small);
+  background: var(--primary-soft);
+}
+
+.hidden-settings > .icon {
+  margin-top: 3px;
+  color: var(--primary);
+}
+
+.hidden-text {
+  flex: 1 1 220px;
+}
+
+.hidden-text p {
+  color: var(--ink-2);
+  font-size: 0.875rem;
+}
+
+.hidden-settings .button-row {
+  flex: 1 1 100%;
+}
+
+.hidden-settings-wrong,
+.problems {
+  border: 1px solid var(--error);
+  background: var(--error-soft);
+}
+
+.hidden-settings-wrong > .icon,
+.hidden-settings-wrong strong {
+  color: var(--error);
+}
+
+.problems {
+  display: grid;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: var(--radius-small);
+}
+
+.problems > strong {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--error);
+}
+
+.problems ul {
+  display: grid;
+  gap: 4px;
+  font-size: 0.9375rem;
+}
+
+@media (pointer: coarse) {
+  .item-head .button,
+  .more > summary,
+  .run-settings > summary {
+    min-height: 44px;
+  }
+
+  .more > summary,
+  .run-settings > summary {
+    padding-block: 10px;
+  }
+}

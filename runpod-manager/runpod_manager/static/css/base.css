@@ -1,0 +1,241 @@
+/*
+ * 色・文字・余白の基準。色の指定はこのファイルの変数に集める。
+ *
+ * light-dark(明るい配色の色, 暗い配色の色) は、color-scheme に合わせて選ばれる。
+ * 「自動」では端末の設定に従い、「ライト」「ダーク」を選ぶと data-theme で固定する。
+ */
+
+:root {
+  color-scheme: light dark;
+
+  --font: "BIZ UDPGothic", "Yu Gothic UI", "Hiragino Sans", Meiryo, "Noto Sans JP", sans-serif;
+  --mono: "Cascadia Mono", Consolas, "BIZ UDGothic", "MS Gothic", monospace;
+
+  --strip-height: 44px;
+  --tabbar-height: 0px;
+  --radius: 12px;
+  --radius-small: 8px;
+
+  --page: light-dark(#eef1f4, #10161c);
+  --surface: light-dark(#ffffff, #19212a);
+  --sunken: light-dark(#f5f7f9, #141b22);
+  --ink: light-dark(#17212b, #e9eef3);
+  --ink-2: light-dark(#45525f, #b9c5d0);
+  --ink-3: light-dark(#5a6875, #9caab8);
+  --line: light-dark(#d8dfe6, #2f3b47);
+  /* 操作部の境界。どの背景の上でも、明暗差が3以上になる濃さにする */
+  --control: light-dark(#748290, #73828f);
+  --shadow-near: light-dark(rgb(23 33 43 / 0.06), transparent);
+  --shadow-far: light-dark(rgb(23 33 43 / 0.24), rgb(0 0 0 / 0.6));
+  --shadow: 0 1px 2px var(--shadow-near), 0 2px 8px var(--shadow-near);
+  --shadow-float: 0 8px 32px var(--shadow-far);
+  --backdrop: light-dark(rgb(10 18 26 / 0.58), rgb(0 0 0 / 0.68));
+
+  --primary: light-dark(#1d5fbf, #7db1f7);
+  --primary-hover: light-dark(#184f9f, #a3c8fa);
+  --primary-soft: light-dark(#e6effb, #1d3350);
+  --on-primary: light-dark(#ffffff, #0b1a2c);
+  --focus: light-dark(#1d5fbf, #9cc4fa);
+
+  --ready: light-dark(#0a6b35, #7fd6a2);
+  --ready-soft: light-dark(#e0f3e7, #173626);
+  --busy: light-dark(#5536b8, #c0b0ff);
+  --busy-soft: light-dark(#ece8fb, #2d2650);
+  --off: light-dark(#45525f, #b9c5d0);
+  --off-soft: light-dark(#e9edf1, #29343f);
+  --warn: light-dark(#7a4700, #ffcb7d);
+  --warn-soft: light-dark(#fff0d6, #3a2c12);
+  --warn-line: light-dark(#e3b264, #80632b);
+  --error: light-dark(#a8201a, #ffaaa3);
+  --error-soft: light-dark(#fce9e7, #401e1c);
+  --error-line: light-dark(#e2958f, #8c433d);
+  --danger: light-dark(#b3261e, #ff9d95);
+  --danger-hover: light-dark(#8f1d17, #ffbcb6);
+  --on-danger: light-dark(#ffffff, #3b0906);
+
+  --demo: light-dark(#ffe48a, #3d3410);
+  --demo-2: light-dark(#fff2bf, #2f280d);
+  --demo-ink: light-dark(#3d2f00, #ffe48a);
+  --demo-line: light-dark(#c9a227, #857027);
+
+  --meter: light-dark(#257de0, #338ced);
+  --meter-track: light-dark(#d9e7f9, #22384f);
+  --meter-warn: light-dark(#b86b00, #e09a35);
+  --meter-warn-track: light-dark(#fbe3bd, #43331a);
+
+  /* 料金メーター。どちらの配色でも、黒地に光る数字で見せる */
+  --taxi: light-dark(#16202a, #0b1117);
+  --taxi-2: light-dark(#223040, #1b2733);
+  --taxi-line: light-dark(#3a4a5a, #405061);
+  --taxi-ink: #f4f7fa;
+  --taxi-ink-2: #b9c6d3;
+  --taxi-lamp: #ffb938;
+  --taxi-stop: #ffb4ad;
+  --on-taxi-stop: #3b0906;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+  /* 上の帯、下のメニューや実行ボタンに、選んでいる欄が隠れないようにする */
+  scroll-padding-block: calc(var(--strip-height) + 72px) calc(var(--tabbar-height) + 96px);
+}
+
+body {
+  margin: 0;
+  background: var(--page);
+  color: var(--ink);
+  font-family: var(--font);
+  font-size: 16px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+
+/* 日本語を文節の切れ目で折り返す（対応していないブラウザーでは通常の折り返し） */
+h1,
+h2,
+h3,
+p,
+li,
+label,
+strong,
+button {
+  word-break: auto-phrase;
+}
+
+h1,
+h2,
+h3,
+p,
+ul,
+ol,
+dl,
+dd,
+figure,
+pre {
+  margin: 0;
+}
+
+ul,
+ol {
+  padding: 0;
+  list-style: none;
+}
+
+h1 {
+  font-size: 1.5rem;
+  line-height: 1.35;
+}
+
+h2 {
+  font-size: 1.125rem;
+  line-height: 1.45;
+}
+
+h3 {
+  font-size: 1rem;
+  line-height: 1.5;
+}
+
+h1:focus {
+  outline: none;
+}
+
+img {
+  display: block;
+  max-width: 100%;
+}
+
+audio {
+  display: block;
+  width: 100%;
+  min-width: 0;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button,
+label,
+summary {
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: not-allowed;
+}
+
+code,
+pre {
+  font-family: var(--mono);
+  font-size: 0.9em;
+}
+
+a {
+  color: var(--primary);
+}
+
+:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.icon {
+  flex: none;
+  fill: none;
+  stroke: currentcolor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.icon-spin {
+  animation: spin 1.1s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .icon-spin {
+    animation-duration: 4s;
+  }
+
+  *,
+  *::before,
+  *::after {
+    transition: none !important;
+  }
+}
