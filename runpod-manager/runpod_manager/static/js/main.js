@@ -12,6 +12,7 @@ import { followMessages } from './views/chat.js';
 import { ToolsPanel } from './panels/tools.js';
 import { closeDialog, noteActivity, toast } from './actions.js';
 import { applyTheme } from './theme.js';
+import { releasePreviews } from './previews.js';
 import { startPolling } from './api.js';
 import { service, store, subscribe, update } from './store.js';
 import { countdown } from './lib/format.js';
@@ -129,6 +130,7 @@ const root = document.getElementById('app');
 subscribe((state) => {
   applyTheme();
   render(h(App), root);
+  releasePreviews();
   followMessages();
   document.title = pageTitle();
   announce(state);

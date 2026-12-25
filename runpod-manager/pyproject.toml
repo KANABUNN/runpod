@@ -1,6 +1,6 @@
 [project]
 name = "runpod-manager"
-version = "0.2.0"
+version = "0.2.1"
 description = "Runpod 統合管理画面（ローカル試作版・実機未接続）"
 readme = "README.md"
 requires-python = ">=3.12"

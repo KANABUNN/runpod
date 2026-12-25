@@ -70,6 +70,8 @@ function forgetSession(s) {
   s.ui.selected.clear();
   s.ui.settings = null;
   s.ui.errors = {};
+  // 番号は1から振り直されるので、残すと、同じ番号になった別のメッセージに前の画像が出る
+  s.ui.chatPreviews.clear();
   for (const form of Object.values(s.ui.forms)) form.refused = null;
   s.logs = { id: -1, entries: [] };
 }

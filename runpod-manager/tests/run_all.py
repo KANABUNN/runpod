@@ -35,11 +35,30 @@ BROWSER_MODULES = (
     "tests.e2e.test_layout",
     "tests.e2e.test_details",
     "tests.e2e.test_theme",
+    "tests.e2e.test_attachments",
 )
 # 大半は模擬処理の待ち時間なので、CPUの半分まで、最大8件を並行させる
 PARALLEL = max(2, min(8, (os.cpu_count() or 4) // 2))
 # 長くかかるものから始めると、最後に1件だけを待つ時間がなくなり、全体が早く終わる
-LONGEST = ("Scenes", "T07Image", "T07MusicAndScore", "T11Sending", "T04Failures", "T07ChatAndVoice", "T03Reservation")
+LONGEST = (
+    "Scenes", "T07Image", "T07MusicAndScore", "T11Sending", "T04Failures", "T07ChatAndVoice", "PreviewCleanup",
+    "T03Reservation",
+)  # fmt: skip
+# 番号を付けた試験を載せる表。番号の頭、見出し、説明
+TABLES = (
+    (
+        "T",
+        "合格条件 T01〜T15",
+        "T01〜T08は第1回、T09〜T15は第2回の依頼書の合格条件です。"
+        "「画面」は実際のChromeをマウス・キーボード・タッチで操作した試験、"
+        "「内部」は画面と同じAPIを使った単体テストです。",
+    ),
+    (
+        "レビュー",
+        "第2回レビューの修正候補",
+        "1は添付できなかった画像の案内、2は不要になったプレビューの解放、3は自動配色の説明です。",
+    ),
+)
 MARK = "@@result "
 WORDS = {
     "passed": "合格",
@@ -157,8 +176,8 @@ def run_group(name: str) -> list[Row]:
 
 
 def number_of(row: Row) -> str | None:
-    """説明の先頭に書いた合格条件の番号。"""
-    found = re.match(r"(T\d\d)：", row["title"])
+    """説明の先頭に書いた、合格条件やレビューの番号。"""
+    found = re.match(r"(T\d\d|レビュー\d)：", row["title"])
     return found.group(1) if found else None
 
 
@@ -190,24 +209,19 @@ def report(rows: list[Row], seconds: float) -> str:
         f"- Chromeを操作する試験：{count(browser)}",
         "",
         *unconfirmed(rows),
-        "## 合格条件 T01〜T15",
-        "",
-        "T01〜T08は第1回、T09〜T15は第2回の依頼書の合格条件です。"
-        "「画面」は実際のChromeをマウス・キーボード・タッチで操作した試験、"
-        "「内部」は画面と同じAPIを使った単体テストです。",
-        "",
-        "| 番号 | 方法 | 結果 | 確かめた内容 | 秒 |",
-        "|---|---|---|---|--:|",
     ]
-    numbered = [row for row in rows if number_of(row)]
-    for row in sorted(numbered, key=lambda r: (number_of(r), r["group"] == UNIT, r["id"])):
-        way = "内部" if row["group"] == UNIT else "画面"
-        title = row["title"].split("：", 1)[1]
-        lines.append(
-            f"| {number_of(row)} | {way} | {WORDS[row['outcome']]} | {title} | {row['seconds']:.1f} |"
-        )
+    for head, title, note in TABLES:
+        numbered = [row for row in rows if (number_of(row) or "").startswith(head)]
+        lines += [f"## {title}", "", note, "", "| 番号 | 方法 | 結果 | 確かめた内容 | 秒 |", "|---|---|---|---|--:|"]
+        for row in sorted(numbered, key=lambda r: (number_of(r), r["group"] == UNIT, r["id"])):
+            way = "内部" if row["group"] == UNIT else "画面"
+            what = row["title"].split("：", 1)[1]
+            lines.append(
+                f"| {number_of(row)} | {way} | {WORDS[row['outcome']]} | {what} | {row['seconds']:.1f} |"
+            )
+        lines.append("")
     others = [row for row in rows if not number_of(row)]
-    lines += ["", "## そのほかの試験", "", "| 方法 | 結果 | 確かめた内容 |", "|---|---|---|"]
+    lines += ["## そのほかの試験", "", "| 方法 | 結果 | 確かめた内容 |", "|---|---|---|"]
     for row in sorted(others, key=lambda r: (r["group"] == UNIT, r["id"])):
         way = "内部" if row["group"] == UNIT else "画面"
         lines.append(f"| {way} | {WORDS[row['outcome']]} | {row['title']} |")

@@ -294,9 +294,38 @@ def phone_detail(camera: Camera, _: Path) -> None:
     camera.shoot("46-phone-dark-stop-dialog")
 
 
+# --- 第2回レビューの修正：上限を超えて画像を選んだとき ----------------------------
+
+
+def pick_too_many(camera: Camera, folder: Path) -> None:
+    """3枚を添付したあとで、さらに2枚をまとめて選ぶ。"""
+    camera.start("chat")
+    camera.type("#chat-message", "写真を見比べて、いちばん明るいものを教えてください。")
+    sources = ("landscape_1", "landscape_2", "portrait_1", "portrait_2", "square_1")
+    photos = [
+        sample(folder, f"比較用の写真{letter}.png", f"images/{source}.png")
+        for letter, source in zip("ABCDE", sources, strict=True)
+    ]
+    camera.page.set_files("#chat-images", photos[:3])
+    camera.see("比較用の写真C.png", ".attachments")
+    camera.page.set_files("#chat-images", photos[3:])
+    camera.see("比較用の写真E.png", ".left-out")
+
+
+def left_out(camera: Camera, folder: Path) -> None:
+    pick_too_many(camera, folder)
+    camera.shoot("47-left-out", whole=True)
+
+
+def phone_left_out(camera: Camera, folder: Path) -> None:
+    pick_too_many(camera, folder)
+    camera.shoot("48-phone-left-out")
+
+
 SCENES = (
     switching, failures, stopping, working, phone,
     words, pictures, sounds, changes, dark, phone_detail,
+    left_out, phone_left_out,
 )  # fmt: skip
 
 
@@ -304,7 +333,7 @@ def take(scene: Callable[[Camera, Path], None]) -> None:
     server = AppServer()
     try:
         with Chrome() as chrome, tempfile.TemporaryDirectory() as folder:
-            kind = PhoneCamera if scene in (phone, phone_detail) else Camera
+            kind = PhoneCamera if scene in (phone, phone_detail, phone_left_out) else Camera
             camera = kind(chrome.new_page(), server)
             camera.resize(*camera.size)
             camera.open()

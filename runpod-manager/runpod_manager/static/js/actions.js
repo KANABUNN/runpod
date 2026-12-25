@@ -2,6 +2,7 @@
 
 import { ApiError, accept, download, post, refresh } from './api.js';
 import { goToField, paramsOf, readForm, serviceOf } from './forms.js';
+import { openPreview } from './previews.js';
 import { service, store, update } from './store.js';
 
 const TOAST_SECONDS = { success: 6, info: 6, error: 12 };
@@ -144,7 +145,7 @@ const describe = (file) => ({ name: file.name, size: file.size });
 
 // 選んだファイルは、名前とサイズだけを使う。中身はこのタブの中のプレビューにしか使わない
 export function pickFile(file) {
-  return file ? { ...describe(file), url: URL.createObjectURL(file) } : null;
+  return file ? { ...describe(file), url: openPreview(file) } : null;
 }
 
 export async function registerFiles(files) {

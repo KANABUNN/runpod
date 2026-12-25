@@ -148,6 +148,15 @@ class ScreenCode(unittest.TestCase):
         for word in ("localStorage", "sessionStorage", "indexedDB", "document.cookie", "innerHTML"):
             self.assertNotIn(word, text)
 
+    def test_preview_urls_are_made_where_they_are_released(self) -> None:
+        """プレビュー用のURLを作るのは、使い終えたら解放する previews.js だけ（actions.js は保存用）"""
+        uses = {}
+        for path in STATIC.rglob("*.js"):
+            text = path.read_text(encoding="utf-8")
+            if found := re.findall(r"(create|revoke)ObjectURL\(", text):
+                uses[path.name] = sorted(found)
+        self.assertEqual(uses, {name: ["create", "revoke"] for name in ("previews.js", "actions.js")})
+
     def test_file_contents_are_never_read(self) -> None:
         """選んだファイルの中身を読み取るコードがない"""
         text = "".join(p.read_text(encoding="utf-8") for p in STATIC.rglob("*.js"))
