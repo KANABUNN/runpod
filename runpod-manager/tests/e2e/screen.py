@@ -237,6 +237,12 @@ class Screen:
 
     def ready(self, service: str) -> None:
         """そのAIだけを利用可能にする。入力途中の内容は変えない。"""
+        # 前の結果を読み込んでいる途中で初期化すると、残りの読み込みが404になり、画面の誤りと区別できない
+        self.page.wait(
+            "[...document.querySelectorAll('.results :is(img, audio)')]"
+            ".every((el) => el.complete ?? el.readyState > 0)",
+            message="前の結果の画像と音声を読み込み終える",
+        )
         self.server.post("demo/reset")
         self.server.post("ai/start", service=service)
         state = self.server.post("demo/advance", seconds=12)["state"]

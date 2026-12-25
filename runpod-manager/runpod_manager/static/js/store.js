@@ -26,6 +26,8 @@ export const store = {
     theme: null, // 選んだばかりで、まだサーバーに渡せていない配色
     settings: null,
     chatPreviews: new Map(), // 送信済みの添付画像。このタブの中だけで表示する
+    sending: new Set(), // 会話で送っている途中の添付画像。応答が届くまでの間だけ持つ
+    leftOut: null, // 枚数の上限に収まらず、会話に添付しなかった画像
     // 用途ごとに、詳細を開いているか
     detail: { chat: false, tts: false, image: false, music: false, score: false },
     imageMode: 'new',

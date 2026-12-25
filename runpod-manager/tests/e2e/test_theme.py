@@ -103,6 +103,14 @@ class T13Theme(ThemeTest):
             screen.sent("appearance"), [{"theme": "dark"}, {"theme": "light"}, {"theme": "auto"}]
         )
 
+    def test_automatic_is_explained(self) -> None:
+        """レビュー3：「設定」の「自動」に、端末の何に合わせるのかと、端末側で変えたときの動きを書く"""
+        self.screen.open("settings")
+        self.assertEqual(
+            self.screen.text('.pill:has(input[name="theme"][value="auto"]) .pill-note'),
+            "端末のライト／ダーク設定に合わせます。端末側で配色を変えると、この画面も切り替わります。",
+        )
+
     def test_every_page_changes_without_reloading(self) -> None:
         """T13：再読み込みなしで全画面が切り替わる。添付や生成結果の画像の色は変えない"""
         screen, page = self.screen, self.screen.page

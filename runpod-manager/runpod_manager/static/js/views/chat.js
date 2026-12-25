@@ -1,6 +1,6 @@
 import { h, tags } from '../lib/vdom.js';
 import { Icon } from '../components/icons.js';
-import { Button, DemoResultTag, Empty } from '../components/ui.js';
+import { Button, DemoResultTag, Empty, Note } from '../components/ui.js';
 import { DetailFields, HiddenSettings, Item, More, Problems, RunSettings, ViewSwitch } from '../components/fields.js';
 import { EvacuationBadge, SaveButton, UsedSettings } from '../components/results.js';
 import { FilePicker, PickedFile, PrivacyNote } from '../components/inputs.js';
@@ -9,15 +9,22 @@ import { clearSent, readForm, setValue } from '../forms.js';
 import { service, store, update } from '../store.js';
 import { bytes, clock } from '../lib/format.js';
 
-const { div, form, h2, img, li, p, span, strong, ul } = tags;
+const { br, div, form, h2, img, li, p, span, strong, ul } = tags;
 
 // 送り終えたら文章と添付を空にする。詳細設定は、次のメッセージにも使えるように残す
 async function send() {
   const sent = readForm('chat');
-  const result = await submitForm('chat');
-  if (!result?.data.job) return;
-  update((s) => s.ui.chatPreviews.set(result.data.job, sent.items.images.raw.map((image) => image.url)));
-  clearSent('chat', sent);
+  const previews = sent.items.images.raw.map((image) => image.url);
+  // 応答を待つ間に添付を外しても、会話で見られるようにする
+  store.ui.sending.add(previews);
+  try {
+    const result = await submitForm('chat');
+    if (!result?.data.job) return;
+    update((s) => s.ui.chatPreviews.set(result.data.job, previews));
+    clearSent('chat', sent);
+  } finally {
+    update((s) => s.ui.sending.delete(previews));
+  }
 }
 
 function Message({ key, message }) {
@@ -75,6 +82,41 @@ function Attached({ images }) {
   );
 }
 
+// 上限までの分だけを加える。収まらなかった画像は、プレビューを作らず、名前だけを案内に使う
+function attach(files, images, limit) {
+  const added = files.slice(0, limit - images.length);
+  const next = [...images, ...added.map(pickFile)];
+  const names = files.slice(added.length).map((file) => file.name);
+  update((s) => {
+    s.ui.leftOut = names.length ? { images: next, added: added.length, names } : null;
+  });
+  setValue('chat', 'images', next);
+  // 上にプレビューが増えると、押したボタンの辺りは下へずれる。描画が終わってから、見える所まで動かす
+  setTimeout(() => document.querySelector('.left-out')?.scrollIntoView({ block: 'nearest' }));
+}
+
+const NAMES_SHOWN = 3;
+
+// 添付しなかった画像の案内。添付を変えるか送り終えるまで残す。名前はログには書かない
+function LeftOut({ spec, images }) {
+  const { leftOut } = store.ui;
+  if (leftOut?.images !== images) return null;
+  const { added, names } = leftOut;
+  const rest = names.length - NAMES_SHOWN;
+  return div(
+    { class: 'left-out', role: 'alert' },
+    h(
+      Note,
+      { icon: 'alert', tone: 'warn' },
+      `画像は${spec.many}枚までです。今回選んだ${added + names.length}枚のうち、先頭の${added}枚を追加しました。`,
+      br(null),
+      '添付していない画像：',
+      names.slice(0, NAMES_SHOWN).map((name, index) => span({ key: index, translate: 'no' }, `「${name}」`)),
+      rest > 0 ? `ほか${rest}枚` : null,
+    ),
+  );
+}
+
 function AttachButton({ item, detail }) {
   const { spec, raw: images } = item;
   const full = images.length >= spec.many;
@@ -90,7 +132,7 @@ function AttachButton({ item, detail }) {
       disabled: full,
       name: detail ? 'chat-images-name' : null,
       description: detail ? 'chat-images-summary' : null,
-      onpick: (files) => setValue('chat', 'images', [...images, ...files.map(pickFile)].slice(0, spec.many)),
+      onpick: (files) => attach(files, images, spec.many),
     }),
     detail ? h(More, { spec }) : null,
   );
@@ -141,6 +183,7 @@ export function ChatPanel() {
           hint: 'Ctrl＋Enterで送信、Enterで改行します。',
           onkeydown: sendByKey,
         }),
+        h(LeftOut, { spec: images.spec, images: images.raw }),
         div(
           { class: 'composer-actions' },
           h(AttachButton, { item: images, detail }),

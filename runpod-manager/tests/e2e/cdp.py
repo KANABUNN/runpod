@@ -54,7 +54,7 @@ class WebSocket:
             raise ChromeUnavailable(f"Chromeの操作用の接続を開けません：{error}") from error
         self._buffer = b""
         key = base64.b64encode(os.urandom(16)).decode()
-        self._socket.sendall(
+        self._write(
             (
                 f"GET {parts.path} HTTP/1.1\r\nHost: {parts.netloc}\r\n"
                 "Upgrade: websocket\r\nConnection: Upgrade\r\n"
@@ -62,7 +62,7 @@ class WebSocket:
             ).encode()
         )
         while b"\r\n\r\n" not in self._buffer:
-            self._buffer += self._socket.recv(4096)
+            self._fill()
         head, self._buffer = self._buffer.split(b"\r\n\r\n", 1)
         if b" 101 " not in head.split(b"\r\n", 1)[0]:
             raise ChromeUnavailable(f"Chromeが操作用の接続を断りました：{head.decode(errors='replace')}")
@@ -79,7 +79,7 @@ class WebSocket:
         mask = os.urandom(4)
         repeated = (mask * (size // 4 + 1))[:size]
         masked = (int.from_bytes(data) ^ int.from_bytes(repeated)).to_bytes(size)
-        self._socket.sendall(header + mask + masked)
+        self._write(header + mask + masked)
 
     def receive(self) -> str:
         message = b""
@@ -101,15 +101,26 @@ class WebSocket:
 
     def _read(self, size: int) -> bytes:
         while len(self._buffer) < size:
-            try:
-                chunk = self._socket.recv(65536)
-            except OSError as error:
-                raise ChromeUnavailable(f"Chromeからの応答がありません：{error}") from error
-            if not chunk:
-                raise ChromeUnavailable("Chromeとの接続が切れました。")
-            self._buffer += chunk
+            self._fill()
         data, self._buffer = self._buffer[:size], self._buffer[size:]
         return data
+
+    # 送るときも受けるときも、切れたら ChromeUnavailable にする。画面の不具合と取り違えないため
+
+    def _write(self, data: bytes) -> None:
+        try:
+            self._socket.sendall(data)
+        except OSError as error:
+            raise ChromeUnavailable(f"Chromeへ命令を送れません：{error}") from error
+
+    def _fill(self) -> None:
+        try:
+            chunk = self._socket.recv(65536)
+        except OSError as error:
+            raise ChromeUnavailable(f"Chromeからの応答がありません：{error}") from error
+        if not chunk:
+            raise ChromeUnavailable("Chromeとの接続が切れました。")
+        self._buffer += chunk
 
     def close(self) -> None:
         self._socket.close()
@@ -181,6 +192,13 @@ class Chrome:
 
     def new_page(self) -> "Page":
         return Page(WebSocket(self._ask("PUT", "/json/new?about:blank")["webSocketDebuggerUrl"]))
+
+    def exit_code(self) -> int | None:
+        """終了していれば、その終了コード。接続が切れた直後は、終了するまで少し間があるので待つ。"""
+        try:
+            return self._process.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            return None
 
     def close(self) -> None:
         self._process.terminate()
@@ -394,12 +412,18 @@ def environment_problem() -> str | None:
         threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True).start()
         try:
             with Chrome() as chrome:
-                page = chrome.new_page()
-                page.goto(f"http://127.0.0.1:{server.server_port}/")
-                page.wait("window.ready === 2", timeout=10, message="JavaScriptが動く")
-                enough = "CSS.supports('color', 'light-dark(red, blue)') && 'popover' in HTMLElement.prototype"
-                if not page.evaluate(enough):
-                    return f"{chrome.version} は古く、この画面に必要な機能がありません（123以降が必要）。"
+                try:
+                    page = chrome.new_page()
+                    page.goto(f"http://127.0.0.1:{server.server_port}/")
+                    page.wait("window.ready === 2", timeout=10, message="JavaScriptが動く")
+                    enough = "CSS.supports('color', 'light-dark(red, blue)') && 'popover' in HTMLElement.prototype"
+                    if not page.evaluate(enough):
+                        return f"{chrome.version} は古く、この画面に必要な機能がありません（123以降が必要）。"
+                except ChromeUnavailable as error:
+                    # Chromeが落ちたのか、接続だけが切られたのかで、調べる場所が変わる
+                    code = chrome.exit_code()
+                    state = "動いていました" if code is None else f"終了していました（終了コード {code}）"
+                    return f"{error}　このとき、Chromeは{state}。"
         except (ChromeUnavailable, PageError) as error:
             return str(error)
         finally:
