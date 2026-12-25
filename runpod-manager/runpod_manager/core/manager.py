@@ -1,0 +1,1026 @@
+"""AIの切替、Podの停止、料金、アイドル停止を調停する。
+
+接続先からの読み取り（Observation）だけを根拠に判断する。操作を要求しても、
+読み取りで確かめられるまでは完了とみなさない。読み取れない間は「不明」とし、
+手順も自動停止も先へ進めない。
+"""
+
+from dataclasses import dataclass, field
+from datetime import datetime
+from decimal import Decimal, InvalidOperation
+from typing import Any
+
+from ..backend.base import (
+    Area,
+    Clock,
+    Evacuation,
+    FileReading,
+    JobReading,
+    JobStatus,
+    MonitorUnavailable,
+    NotFound,
+    Observation,
+    PodBackend,
+    PodPhase,
+    ServiceReading,
+)
+from . import failures
+from .billing import DEFAULT_RATE, accrued_cost, format_usd
+from .catalog import SPECS, ai_name
+from .failures import Failure
+from .forms import InvalidInput, parse_file, parse_job
+from .idle import Hold, IdleEvent, IdleRules, IdleStatus, IdleWatcher
+from .journal import Journal, LogResult
+from .operations import (
+    Operation,
+    OpKind,
+    Stage,
+    StageKey,
+    StageStatus,
+    build_stages,
+)
+from .states import AiState, PodState
+
+MAX_ACTIVE_JOBS = 20
+MAX_REMEMBERED_REQUESTS = 500
+
+
+class CommandError(Exception):
+    """受け付けられない操作。`message` は画面にそのまま表示する。"""
+
+    def __init__(self, code: str, message: str, *, status: int = 409) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.status = status
+
+
+@dataclass(frozen=True)
+class Outcome:
+    status: str
+    message: str
+    data: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Settings:
+    rate: Decimal = DEFAULT_RATE
+    idle: IdleRules = field(default_factory=IdleRules)
+
+
+@dataclass(frozen=True)
+class Reservation:
+    source: str
+    target: str
+    created_at: datetime
+
+
+@dataclass(frozen=True)
+class Billing:
+    # True: 加算中、False: 停止済み、None: 確認できない（加算が続くものとして推定）
+    active: bool | None
+    seconds: float
+    rate: Decimal
+    amount: Decimal
+
+
+def _whole_number(value: Any, label: str, low: int, high: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+        raise InvalidInput(f"{label}は{low}〜{high}の整数で入力してください。")
+    return value
+
+
+def parse_settings(payload: dict[str, Any]) -> Settings:
+    expected = {"rate", "idle_enabled", "idle_minutes", "notice_minutes", "extend_minutes"}
+    if set(payload) != expected:
+        raise InvalidInput("設定項目が正しくありません。")
+    try:
+        rate = Decimal(str(payload["rate"]))
+    except InvalidOperation:
+        raise InvalidInput("単価は数字で入力してください。") from None
+    if not rate.is_finite() or not Decimal("0.01") <= rate <= Decimal("100"):
+        raise InvalidInput("単価は0.01〜100の範囲で入力してください。")
+    if rate != rate.quantize(Decimal("0.0001")):
+        raise InvalidInput("単価は小数第4位までで入力してください。")
+    if not isinstance(payload["idle_enabled"], bool):
+        raise InvalidInput("アイドル停止の有効・無効を選んでください。")
+    return Settings(
+        rate=rate,
+        idle=IdleRules(
+            enabled=payload["idle_enabled"],
+            idle_minutes=_whole_number(payload["idle_minutes"], "予告までの時間", 1, 720),
+            notice_minutes=_whole_number(payload["notice_minutes"], "予告から停止まで", 1, 60),
+            extend_minutes=_whole_number(payload["extend_minutes"], "延長1回の時間", 5, 240),
+        ),
+    )
+
+
+class Manager:
+    def __init__(
+        self, backend: PodBackend, clock: Clock, settings: Settings | None = None
+    ) -> None:
+        self.backend = backend
+        self.clock = clock
+        self.settings = settings or Settings()
+        self.journal = Journal(clock.wall_now)
+        self.idle = IdleWatcher(clock.session_now())
+        self.op: Operation | None = None
+        self.last_op: Operation | None = None
+        self.reservation: Reservation | None = None
+        self.ai_failure: Failure | None = None
+        self.monitor_failure: Failure | None = None
+        self.pod_failure: Failure | None = None
+        self._op_count = 0
+        self._last_tick = clock.ops_now()
+        self._job_status: dict[str, JobStatus] = {}
+        self._job_requests: dict[str, str] = {}
+        self.obs: Observation = backend.observe()
+        self._pod_phase = self.obs.pod.phase
+
+    # ------------------------------------------------------------------
+    # いまの状態
+    # ------------------------------------------------------------------
+
+    @property
+    def known(self) -> bool:
+        return self.monitor_failure is None
+
+    @property
+    def pod_state(self) -> PodState:
+        if self.monitor_failure is not None or self.pod_failure is not None:
+            return PodState.UNKNOWN
+        return PodState(self.obs.pod.phase.value)
+
+    def service(self, service_id: str) -> ServiceReading:
+        return self.obs.services[service_id]
+
+    def active_jobs(self, service_id: str | None = None) -> list[JobReading]:
+        return [
+            job
+            for job in self.obs.jobs
+            if job.status in (JobStatus.RUNNING, JobStatus.QUEUED)
+            and (service_id is None or job.service == service_id)
+        ]
+
+    def unsaved_files(self) -> list[FileReading]:
+        return [f for f in self.obs.files if f.evacuation is Evacuation.UNSAVED]
+
+    def ai_state(self, service_id: str) -> AiState:
+        """最後に確認できた状態。監視が切れている間の「不明」は表示側で重ねる。"""
+        reading = self.service(service_id)
+        if not reading.installed:
+            return AiState.NOT_INSTALLED
+        if self.ai_failure is not None and self.ai_failure.service == service_id:
+            return AiState.ERROR
+        op = self.op
+        if op is not None:
+            if op.source == service_id and op.closing:
+                return AiState.ENDING
+            if op.target == service_id and (op.launching or op.kind is OpKind.START):
+                return AiState.STARTING
+        if reading.responding:
+            return AiState.BUSY if self.active_jobs(service_id) else AiState.READY
+        if reading.process_running:
+            return AiState.STARTING
+        return AiState.STOPPED
+
+    def occupant(self) -> str | None:
+        """GPUを使っているAI。エラーで片付けが済んでいないものも含む。"""
+        for reading in self.obs.services.values():
+            if reading.process_running:
+                return reading.id
+        return self.ai_failure.service if self.ai_failure is not None else None
+
+    def billing(self) -> Billing:
+        seconds = self.obs.pod.uptime_seconds
+        state = self.pod_state
+        if self.monitor_failure is not None and self.obs.pod.phase is not PodPhase.STOPPED:
+            seconds += self.clock.session_now() - self.obs.session_at
+        active = {PodState.UNKNOWN: None, PodState.STOPPED: False}.get(state, True)
+        return Billing(
+            active=active,
+            seconds=seconds,
+            rate=self.settings.rate,
+            amount=accrued_cost(seconds, self.settings.rate),
+        )
+
+    def idle_holds(self) -> tuple[Hold, ...]:
+        """1つでもあれば自動停止を保留する条件。"""
+        holds: list[Hold] = []
+        if self.pod_state is PodState.UNKNOWN:
+            holds.append(Hold("unknown", "Podの状態を確認できません"))
+        if self.op is not None:
+            holds.append(Hold("operation", "AIの起動・終了の途中です"))
+        jobs = self.active_jobs()
+        running = sum(job.status is JobStatus.RUNNING for job in jobs)
+        if running:
+            holds.append(Hold("running", f"処理中の作業が{running}件あります"))
+        if len(jobs) > running:
+            holds.append(Hold("queued", f"待ち行列に{len(jobs) - running}件あります"))
+        if self.obs.transfers:
+            holds.append(Hold("transfer", "転送中のファイルがあります"))
+        unsaved = len(self.unsaved_files())
+        if unsaved:
+            holds.append(Hold("unsaved", f"未保存の成果物が{unsaved}件あります"))
+        return tuple(holds)
+
+    def idle_status(self) -> IdleStatus:
+        return self.idle.status(
+            self.clock.session_now(), self.settings.idle, self.idle_holds(), self._idle_applies()
+        )
+
+    def _idle_applies(self) -> bool:
+        return self.pod_state in (PodState.RUNNING, PodState.UNKNOWN)
+
+    # ------------------------------------------------------------------
+    # 操作できない理由（画面のボタンとAPIの検査で同じものを使う）
+    # ------------------------------------------------------------------
+
+    def blocked_reason(self) -> str | None:
+        if self.monitor_failure is not None:
+            return "監視が切れて状態を確認できないため、操作できません。先に再接続してください。"
+        state = self.pod_state
+        if state is PodState.UNKNOWN:
+            return "Podの状態を確認できないため、操作できません。先に状態を再確認してください。"
+        if state is PodState.STOPPED:
+            return "Podが停止しています。起動はRunpodコンソールで行います。"
+        if state is PodState.STOPPING or (self.op and self.op.kind is OpKind.POD_STOP):
+            return "Podの停止処理中のため、操作できません。"
+        return None
+
+    def _operation_reason(self) -> str | None:
+        if self.op is None:
+            return None
+        if self.op.target is not None:
+            return f"「{ai_name(self.op.target)}」の起動処理中です。完了までお待ちください。"
+        return "AIの終了処理中です。完了までお待ちください。"
+
+    def start_reason(self, service_id: str) -> str | None:
+        reason = self.blocked_reason() or self._operation_reason()
+        if reason:
+            return reason
+        if not self.service(service_id).installed:
+            return "モデルが未導入です。導入は後続の段階で行います。"
+        return None
+
+    def end_reason(self, service_id: str) -> str | None:
+        reason = self.blocked_reason() or self._operation_reason()
+        if reason:
+            return reason
+        if self.active_jobs(service_id):
+            return "処理が終わるまで終了できません。強制終了はこの試作版の対象外です。"
+        return None
+
+    def job_reason(self, service_id: str) -> str | None:
+        reason = self.blocked_reason() or self._operation_reason()
+        if reason:
+            return reason
+        if self.ai_state(service_id) not in (AiState.READY, AiState.BUSY):
+            return f"「{ai_name(service_id)}」を起動すると実行できます。"
+        if self.reservation is not None:
+            return (
+                f"「{ai_name(self.reservation.target)}」への切替を予約中のため、"
+                "新しい処理は受け付けません。予約を取り消すと再開できます。"
+            )
+        return None
+
+    def pod_stop_blockers(self) -> list[str]:
+        """停止へ進めない理由。未保存の成果物は確認のうえ停止できるため含めない。"""
+        reason = self.blocked_reason()
+        if reason:
+            return [reason]
+        blockers: list[str] = []
+        operation = self._operation_reason()
+        if operation:
+            blockers.append(operation)
+        jobs = self.active_jobs()
+        running = sum(job.status is JobStatus.RUNNING for job in jobs)
+        if running:
+            blockers.append(f"処理中の作業が{running}件あります。完了を待ってください。")
+        if len(jobs) > running:
+            blockers.append(
+                f"待ち行列に{len(jobs) - running}件あります。完了を待つか、待ちを取り消してください。"
+            )
+        if self.obs.transfers:
+            blockers.append("ファイルの転送中です。完了を待ってください。")
+        return blockers
+
+    # ------------------------------------------------------------------
+    # AIの操作
+    # ------------------------------------------------------------------
+
+    def start_ai(
+        self, service_id: str, *, confirm_stop: str | None = None, wait: bool = False
+    ) -> Outcome:
+        """AIを起動する。別のAIが動いているときは、確認済みの内容と一致する場合だけ切り替える。"""
+        self._require_service(service_id)
+        name = ai_name(service_id)
+        op = self.op
+        if op is not None and op.target == service_id and self.blocked_reason() is None:
+            return Outcome("already", f"「{name}」は起動処理中です。")
+        if self.reservation is not None and self.reservation.target == service_id:
+            return Outcome("already", f"「{name}」への切替は予約済みです。")
+        self._refuse(self.start_reason(service_id))
+
+        if self.ai_failure is not None:
+            self._touch()
+            self._begin(OpKind.RECOVER, self.ai_failure.service, service_id)
+            return Outcome("accepted", f"残った処理を片付けてから「{name}」を起動します。")
+
+        current = self.occupant()
+        if current == service_id:
+            return Outcome("already", f"「{name}」はすでに起動しています。")
+        if current is None:
+            self._touch()
+            self._begin(OpKind.START, None, service_id)
+            return Outcome("accepted", f"「{name}」を起動しています。")
+
+        if self.active_jobs(current):
+            if not wait or confirm_stop != current:
+                raise CommandError(
+                    "BUSY",
+                    f"「{ai_name(current)}」が処理中です。完了を待って切り替えるか選んでください。",
+                )
+            self._touch()
+            self._reserve(current, service_id)
+            return Outcome("reserved", f"処理が終わったら「{name}」へ切り替えます。")
+
+        if confirm_stop != current:
+            raise CommandError(
+                "CONFIRM_REQUIRED",
+                f"「{ai_name(current)}」を終了して切り替えることを確認してください。",
+            )
+        self._touch()
+        self._begin(OpKind.SWITCH, current, service_id)
+        return Outcome("accepted", f"「{name}」へ切り替えています。")
+
+    def end_ai(self, service_id: str) -> Outcome:
+        self._require_service(service_id)
+        op = self.op
+        if op is not None and op.kind is OpKind.END and op.source == service_id:
+            return Outcome("already", f"「{ai_name(service_id)}」は終了処理中です。")
+        self._refuse(self.end_reason(service_id))
+        if self.ai_state(service_id) not in (AiState.READY, AiState.ERROR):
+            raise CommandError("NOT_RUNNING", f"「{ai_name(service_id)}」は起動していません。")
+        self._touch()
+        kind = OpKind.END if self.ai_failure is None else OpKind.RECOVER
+        self._begin(kind, service_id, None)
+        return Outcome("accepted", f"「{ai_name(service_id)}」を終了しています。")
+
+    def cancel_reservation(self) -> Outcome:
+        if self.reservation is None:
+            return Outcome("already", "切替の予約はありません。")
+        reservation, self.reservation = self.reservation, None
+        self._touch()
+        self.journal.add(
+            ai_name(reservation.source),
+            "切替予約",
+            LogResult.CANCELLED,
+            f"「{ai_name(reservation.target)}」への切替予約を取り消しました。"
+            f"「{ai_name(reservation.source)}」と実行中の処理はそのまま続きます。",
+            notify=True,
+        )
+        return Outcome("accepted", "切替の予約を取り消しました。")
+
+    def recover_ai(self, action: str) -> Outcome:
+        """失敗した手順のやり直し。`retry` は起動まで、`release` は片付けだけを行う。"""
+        if self.ai_failure is None:
+            raise CommandError("NO_FAILURE", "対処が必要なAIのエラーはありません。")
+        self._refuse(self.blocked_reason() or self._operation_reason())
+        target = self.ai_failure.target if action == "retry" else None
+        if action == "retry" and target is not None:
+            self._refuse(self.start_reason(target))
+        self._touch()
+        self._begin(OpKind.RECOVER, self.ai_failure.service, target)
+        return Outcome("accepted", "復旧の手順を始めました。")
+
+    # ------------------------------------------------------------------
+    # 処理
+    # ------------------------------------------------------------------
+
+    def submit_job(self, service_id: str, params: Any, request_id: str) -> Outcome:
+        self._require_service(service_id)
+        if request_id in self._job_requests:
+            return Outcome("already", "この処理は受付済みです。")
+        self._refuse(self.job_reason(service_id))
+        request = parse_job(service_id, params)
+        if len(self.active_jobs()) >= MAX_ACTIVE_JOBS:
+            raise CommandError("QUEUE_FULL", "待ち行列がいっぱいです。完了を待ってください。")
+        self._touch()
+        waiting = bool(self.active_jobs())
+        job_id = self.backend.submit_job(request)
+        self._job_requests[request_id] = job_id
+        if len(self._job_requests) > MAX_REMEMBERED_REQUESTS:
+            self._job_requests.pop(next(iter(self._job_requests)))
+        if waiting:
+            message = f"受け付けました。先の処理が終わりしだい始めます：{request.log_label}"
+            self.journal.add(ai_name(service_id), "処理の受付", LogResult.INFO, message)
+        return Outcome("accepted", "受け付けました。", {"job": job_id})
+
+    def cancel_job(self, job_id: str) -> Outcome:
+        """待ち行列にある処理だけを取り消す。実行中の処理は止めない。"""
+        self._refuse(self.blocked_reason())
+        job = next((j for j in self.obs.jobs if j.id == job_id), None)
+        if job is None:
+            raise CommandError("NOT_FOUND", "対象の処理が見つかりません。", status=404)
+        if job.status is not JobStatus.QUEUED:
+            raise CommandError("NOT_QUEUED", "すでに始まった処理は取り消せません。")
+        self._touch()
+        self.backend.cancel_job(job_id)
+        return Outcome("accepted", "待ち行列から取り消しました。")
+
+    # ------------------------------------------------------------------
+    # Pod
+    # ------------------------------------------------------------------
+
+    def stop_pod(self, acknowledged: list[str]) -> Outcome:
+        """Podを停止する。未保存の成果物は、確認した一覧と今の一覧が同じときだけ進む。"""
+        if self.op is not None and self.op.kind is OpKind.POD_STOP:
+            return Outcome("already", "Podの停止処理中です。")
+        blockers = self.pod_stop_blockers()
+        if blockers:
+            raise CommandError("STOP_BLOCKED", " ".join(blockers))
+        if set(acknowledged) != {f.id for f in self.unsaved_files()}:
+            raise CommandError(
+                "UNSAVED_CHANGED",
+                "未保存の成果物があります。一覧を確認し、消えてもよいことを確かめてください。",
+            )
+        self._touch()
+        self._begin_pod_stop("user")
+        return Outcome("accepted", "Podの停止処理を始めました。")
+
+    def recheck_pod(self) -> Outcome:
+        if self.pod_failure is None:
+            return Outcome("already", "再確認が必要な状態ではありません。")
+        if self.monitor_failure is not None:
+            raise CommandError("MONITOR_LOST", "先に監視を再接続してください。")
+        self._touch()
+        self.backend.recheck_pod()
+        self.pod_failure = None
+        self._observe()
+        if self.obs.pod.phase is PodPhase.RUNNING:
+            self.journal.add(
+                "Pod",
+                "状態の再確認",
+                LogResult.SUCCESS,
+                "Podは稼働中です。停止の要求は届いていませんでした。利用料金は続いています。",
+                remedy="停止する場合は、もう一度「Podの停止」を行ってください。",
+                notify=True,
+            )
+        return Outcome("accepted", "Podの状態を取り直しました。")
+
+    def reconnect(self) -> Outcome:
+        if self.monitor_failure is None:
+            return Outcome("already", "監視は接続されています。")
+        self._touch()
+        try:
+            self.backend.reconnect()
+        except MonitorUnavailable as exc:
+            self.journal.add(
+                "監視",
+                "再接続",
+                LogResult.FAILED,
+                "再接続できませんでした。Podの状態は不明のままです。",
+                remedy="少し待ってからもう一度試すか、RunpodコンソールでPodの状態を確認してください。",
+                code="MONITOR_LOST",
+                raw=exc.raw,
+                notify=True,
+            )
+            raise CommandError("MONITOR_LOST", "再接続できませんでした。") from None
+        self._observe()
+        return Outcome("accepted", "再接続しました。")
+
+    # ------------------------------------------------------------------
+    # アイドル停止と設定
+    # ------------------------------------------------------------------
+
+    def note_activity(self) -> None:
+        """画面での入力やクリック。監視用の定期通信からは呼ばない。
+
+        予告の表示中は数えない。止めるか続けるかを、予告のボタンで選んでもらうため。
+        """
+        if not self.idle.in_notice:
+            self.idle.restart(self.clock.session_now())
+
+    def extend_idle(self) -> Outcome:
+        if not self.idle.in_notice:
+            raise CommandError("NO_NOTICE", "停止の予告は出ていません。")
+        minutes = self.settings.idle.extend_minutes
+        self.idle.extend(self.clock.session_now(), self.settings.idle)
+        self.journal.add(
+            "Pod",
+            "アイドル停止",
+            LogResult.INFO,
+            f"自動停止を{minutes}分延長しました。その間も利用料金は続きます。",
+            notify=True,
+        )
+        return Outcome("accepted", f"{minutes}分延長しました。")
+
+    def cancel_idle(self) -> Outcome:
+        if not self.idle.in_notice:
+            raise CommandError("NO_NOTICE", "停止の予告は出ていません。")
+        self.idle.cancel(self.clock.session_now())
+        self.journal.add(
+            "Pod",
+            "アイドル停止",
+            LogResult.CANCELLED,
+            "自動停止を取り消しました。操作のない時間を0分から数え直します。",
+            notify=True,
+        )
+        return Outcome("accepted", "自動停止を取り消しました。")
+
+    def update_settings(self, payload: dict[str, Any]) -> Outcome:
+        new = parse_settings(payload)
+        self._touch()
+        self.settings = new
+        idle = new.idle
+        idle_text = (
+            f"アイドル停止 有効（{idle.idle_minutes}分で予告、"
+            f"予告から{idle.notice_minutes}分で停止、延長 {idle.extend_minutes}分）"
+            if idle.enabled
+            else "アイドル停止 無効"
+        )
+        self.journal.add(
+            "設定",
+            "変更",
+            LogResult.SUCCESS,
+            f"参考単価 {new.rate}米ドル／時、{idle_text}に変更しました。",
+        )
+        return Outcome("accepted", "設定を保存しました。")
+
+    # ------------------------------------------------------------------
+    # ファイル
+    # ------------------------------------------------------------------
+
+    def register_input(self, payload: Any) -> Outcome:
+        self._refuse(self.blocked_reason())
+        chosen = parse_file(payload, "ファイル")
+        self._touch()
+        file_id = self.backend.register_input(chosen)
+        self.journal.add(
+            "ファイル",
+            "選択",
+            LogResult.SUCCESS,
+            f"{chosen.name}（{chosen.size:,}バイト）を選びました。"
+            "名前とサイズだけを使い、中身は送信していません。",
+        )
+        return Outcome("accepted", "ファイルを一覧に追加しました。", {"file": file_id})
+
+    def begin_export(self, file_ids: list[str]) -> Outcome:
+        self._refuse(self.blocked_reason())
+        targets = [self._temp_output(file_id) for file_id in dict.fromkeys(file_ids)]
+        if not targets:
+            raise CommandError("NOTHING_SELECTED", "保存するファイルを選んでください。", status=400)
+        moving = {file_id for t in self.obs.transfers for file_id in t.file_ids}
+        if any(f.id in moving for f in targets):
+            raise CommandError("TRANSFERRING", "転送中のファイルが含まれています。")
+        self._touch()
+        transfer_id = self.backend.begin_export(tuple(f.id for f in targets))
+        return Outcome("accepted", "転送を始めました。", {"transfer": transfer_id})
+
+    def finish_export(self, transfer_id: str) -> Outcome:
+        """画面がファイルの中身を受け取り終えたことの知らせ。ここで初めて保存済みにする。"""
+        self._refuse(self.blocked_reason())
+        transfer = next((t for t in self.obs.transfers if t.id == transfer_id), None)
+        if transfer is None or not transfer.ready:
+            raise CommandError("NOT_READY", "転送が完了していません。")
+        names = [f.name for f in self.obs.files if f.id in transfer.file_ids]
+        self._touch()
+        self.backend.finish_export(transfer_id)
+        self.journal.add(
+            "ファイル",
+            "手元に保存",
+            LogResult.SUCCESS,
+            f"{'、'.join(names)} をブラウザーへ渡しました。保存先のフォルダーで確認してください。",
+            notify=True,
+        )
+        return Outcome("accepted", "手元に保存しました。")
+
+    def set_evacuation_needed(self, file_id: str, needed: bool) -> Outcome:
+        self._refuse(self.blocked_reason())
+        target = self._temp_output(file_id)
+        self._touch()
+        self.backend.set_evacuation_needed(file_id, needed)
+        self.journal.add(
+            "ファイル",
+            "保存要否の変更",
+            LogResult.INFO,
+            f"{target.name} を「{'未保存' if needed else '保存不要'}」にしました。",
+        )
+        return Outcome("accepted", "変更しました。")
+
+    def _temp_output(self, file_id: str) -> FileReading:
+        found = next((f for f in self.obs.files if f.id == file_id), None)
+        if found is None:
+            raise CommandError("NOT_FOUND", "ファイルが見つかりません。", status=404)
+        if found.area is not Area.TEMP or found.evacuation is Evacuation.LOCAL_ORIGINAL:
+            raise CommandError("NOT_EXPORTABLE", "このファイルは手元への保存の対象外です。")
+        return found
+
+    # ------------------------------------------------------------------
+    # 時間の進行
+    # ------------------------------------------------------------------
+
+    def tick(self) -> None:
+        """読み取り直し、進められる手順と判定をすべて進める。"""
+        now = self.clock.ops_now()
+        elapsed, self._last_tick = now - self._last_tick, now
+        self._observe()
+        # 確認できない間は、手順の待ち時間も数えない
+        if self.op is not None and self.known and self.op.current.status is StageStatus.ACTIVE:
+            self.op.current.elapsed += elapsed
+        try:
+            while self._step_operation() or self._start_reserved_switch() or self._step_idle():
+                self._observe()
+        except MonitorUnavailable as exc:
+            # 要求が届いたか分からない。送り直さず、再接続後に実際の状態から判断する
+            self.lose_monitor(exc.raw)
+
+    def next_event_in(self, *, session_moving: bool) -> float | None:
+        """管理側の期限までの秒数。試作版の時計を、期限の時刻で正確に止めるために使う。"""
+        candidates: list[float] = []
+        if self.op is not None and self.known and self.op.current.timeout is not None:
+            candidates.append(max(0.0, self.op.current.timeout - self.op.current.elapsed))
+        if session_moving:
+            idle = self.idle.next_in(
+                self.clock.session_now(),
+                self.settings.idle,
+                self.idle_holds(),
+                self._idle_applies(),
+            )
+            if idle is not None:
+                candidates.append(idle)
+        return min(candidates, default=None)
+
+    def _observe(self) -> None:
+        try:
+            obs = self.backend.observe()
+        except MonitorUnavailable as exc:
+            self.lose_monitor(exc.raw)
+            return
+        self.obs = obs
+        if self.monitor_failure is not None:
+            self.monitor_failure = None
+            self.journal.add(
+                "監視",
+                "再接続",
+                LogResult.SUCCESS,
+                "再接続しました。表示を最新の状態に更新しました。",
+                notify=True,
+            )
+        self._note_pod_change()
+        self._note_job_changes()
+
+    def lose_monitor(self, raw: str) -> None:
+        """Podとやり取りできなくなった。再接続できるまで、状態を「不明」とする。"""
+        if self.monitor_failure is None:
+            self.monitor_failure = failures.monitor_lost(self.clock.wall_now(), raw)
+            self._log_failure("監視", "状態の取得", self.monitor_failure)
+
+    def _note_pod_change(self) -> None:
+        before, self._pod_phase = self._pod_phase, self.obs.pod.phase
+        if self.obs.pod.phase is not PodPhase.STOPPED or before is PodPhase.STOPPED:
+            return
+        self.reservation = None
+        self.ai_failure = None
+        if self.op is None or self.op.kind is not OpKind.POD_STOP:
+            # コンソールなど、この画面の外で止められた、または停止の確認が遅れて取れた
+            self.op = None
+            self.pod_failure = None
+            self.journal.add(
+                "Pod",
+                "停止の検出",
+                LogResult.SUCCESS,
+                f"Podが停止済みになったことを確認しました。{self._final_cost_text()}",
+                notify=True,
+            )
+
+    def _note_job_changes(self) -> None:
+        for job in self.obs.jobs:
+            before = self._job_status.get(job.id)
+            if before is job.status:
+                continue
+            self._job_status[job.id] = job.status
+            target = ai_name(job.service)
+            if job.status is JobStatus.RUNNING:
+                self.journal.add(target, "処理", LogResult.STARTED, f"始めました：{job.log_label}")
+            elif job.status is JobStatus.DONE:
+                self.journal.add(
+                    target,
+                    "処理",
+                    LogResult.SUCCESS,
+                    f"完了しました：{job.log_label}",
+                    notify=job.service != "chat",
+                )
+            elif job.status is JobStatus.CANCELLED:
+                self.journal.add(
+                    target, "処理", LogResult.CANCELLED, f"待ち行列から取り消しました：{job.log_label}"
+                )
+            elif job.status is JobStatus.FAILED:
+                self.journal.add(
+                    target,
+                    "処理",
+                    LogResult.FAILED,
+                    f"処理が途中で失敗しました：{job.log_label}",
+                    remedy="入力内容は画面に残っています。もう一度実行してください。"
+                    "繰り返すときは、画像の大きさや文章の長さを小さくしてください。",
+                    code=job.code,
+                    raw=job.raw,
+                    notify=True,
+                )
+
+    # --- 手順 ---------------------------------------------------------
+
+    def _begin(
+        self, kind: OpKind, source: str | None, target: str | None, reason: str = "user"
+    ) -> None:
+        self._op_count += 1
+        self.ai_failure = None
+        self.op = Operation(
+            id=self._op_count,
+            kind=kind,
+            source=source,
+            target=target,
+            started_at=self.clock.wall_now(),
+            stages=build_stages(kind, source, target, self.backend.timings),
+            reason=reason,
+        )
+        self.journal.add(
+            self._op_target(self.op),
+            self._op_name(self.op),
+            LogResult.STARTED,
+            self._op_start_message(self.op),
+        )
+
+    def _reserve(self, source: str, target: str) -> None:
+        previous = self.reservation
+        self.reservation = Reservation(source, target, self.clock.wall_now())
+        changed = (
+            f"予約先を「{ai_name(previous.target)}」から変更しました。" if previous else ""
+        )
+        self.journal.add(
+            ai_name(source),
+            "切替予約",
+            LogResult.STARTED,
+            f"{changed}実行中の処理がすべて終わったら「{ai_name(target)}」へ切り替えます。",
+        )
+
+    def _start_reserved_switch(self) -> bool:
+        reservation = self.reservation
+        if reservation is None or self.op is not None or self.blocked_reason() is not None:
+            return False
+        if self.active_jobs(reservation.source):
+            return False
+        self.reservation = None
+        self._begin(OpKind.SWITCH, reservation.source, reservation.target)
+        return True
+
+    def _begin_pod_stop(self, reason: str) -> None:
+        self._begin(OpKind.POD_STOP, self.occupant(), None, reason)
+        assert self.op is not None
+        temp_files = [f for f in self.obs.files if f.area is Area.TEMP]
+        self.op.notes = {"temp_files": len(temp_files), "unsaved": len(self.unsaved_files())}
+
+    def _step_operation(self) -> bool:
+        op = self.op
+        if op is None or not self.known:
+            return False
+        stage = op.current
+        if stage.status is StageStatus.PENDING:
+            stage.status = StageStatus.ACTIVE
+            self._enter(op, stage)
+            return True
+
+        if self._stage_done(op, stage):
+            stage.status = StageStatus.DONE
+        elif self._stage_expired(stage) and self._may_skip(op, stage):
+            stage.status = StageStatus.FAILED
+        else:
+            failure = self._stage_failure(op, stage)
+            if failure is None:
+                return False
+            self._fail_operation(op, stage, failure)
+            return True
+        op.index += 1
+        if op.finished:
+            self._finish_operation(op)
+        return True
+
+    def _enter(self, op: Operation, stage: Stage) -> None:
+        if stage.key is StageKey.SHUTDOWN and op.source is not None:
+            self.backend.stop_service(op.source)
+        elif stage.key is StageKey.LAUNCH and op.target is not None:
+            self.backend.start_service(op.target)
+        elif stage.key is StageKey.POD_REQUEST:
+            self.backend.request_pod_stop()
+
+    def _stage_done(self, op: Operation, stage: Stage) -> bool:
+        match stage.key:
+            case StageKey.CHECK:
+                return not self.active_jobs(op.source)
+            case StageKey.SHUTDOWN:
+                return op.source is None or not self.service(op.source).process_running
+            case StageKey.VRAM:
+                return self._vram_released()
+            case StageKey.LAUNCH:
+                return op.target is not None and self.service(op.target).loaded
+            case StageKey.RESPOND:
+                return op.target is not None and self.service(op.target).responding
+            case StageKey.POD_REQUEST:
+                return self.obs.pod.phase is not PodPhase.RUNNING
+            case StageKey.POD_CONFIRM:
+                return self.obs.pod.phase is PodPhase.STOPPED
+
+    def _vram_released(self) -> bool:
+        gpu = self.obs.gpu
+        return gpu is not None and gpu.vram_used_mib <= self.backend.timings.vram_released_mib
+
+    @staticmethod
+    def _stage_expired(stage: Stage) -> bool:
+        return stage.timeout is not None and stage.elapsed + 1e-6 >= stage.timeout
+
+    @staticmethod
+    def _may_skip(op: Operation, stage: Stage) -> bool:
+        """Podを止めればAIも終わる。AIの終了を確認できなくても、停止へは進む。"""
+        return op.kind is OpKind.POD_STOP and stage.key is StageKey.SHUTDOWN
+
+    def _stage_failure(self, op: Operation, stage: Stage) -> Failure | None:
+        """まだ終わっていない段階について、失敗と判断できるなら説明を返す。"""
+        now = self.clock.wall_now()
+        if stage.key in (StageKey.LAUNCH, StageKey.RESPOND) and op.target is not None:
+            reading = self.service(op.target)
+            if reading.crashed:
+                return failures.start_crashed(now, op.target, reading.raw or "")
+        if not self._stage_expired(stage):
+            return None
+
+        # サービス側に記録がなければ、確かめた値と待った秒数を記録として残す
+        waited = stage.timeout or 0.0
+        after = f"(waited {waited:g}s)"
+        source_raw = self.service(op.source).raw if op.source else None
+        match stage.key:
+            case StageKey.SHUTDOWN if op.source is not None:
+                raw = source_raw or f"service process: running {after}"
+                return failures.shutdown_timeout(now, op.source, op.target, waited, raw)
+            case StageKey.VRAM:
+                used = self.obs.gpu.vram_used_mib if self.obs.gpu else None
+                reading = "unavailable" if used is None else f"{used} MiB"
+                raw = source_raw or f"gpu memory used: {reading} {after}"
+                return failures.vram_not_released(now, op.source, op.target, used, waited, raw)
+            case StageKey.LAUNCH | StageKey.RESPOND if op.target is not None:
+                target = self.service(op.target)
+                running = target.process_running
+                raw = target.raw or f"service process: {'' if running else 'not '}running {after}"
+                return failures.start_timeout(now, op.target, waited, raw, running=running)
+            case StageKey.POD_REQUEST | StageKey.POD_CONFIRM:
+                raw = f"pod status: {self.obs.pod.phase.value} {after}"
+                return failures.pod_stop_unconfirmed(now, waited, raw)
+        return None
+
+    def _fail_operation(self, op: Operation, stage: Stage, failure: Failure) -> None:
+        stage.status = StageStatus.FAILED
+        failure = failure.at_stage(stage.label, op.index + 1, len(op.stages))
+        if failure.scope == "pod":
+            self.pod_failure = failure
+        else:
+            self.ai_failure = failure
+        self.op, self.last_op = None, op
+        self._log_failure(self._op_target(op), self._op_name(op), failure)
+
+    def _finish_operation(self, op: Operation) -> None:
+        self.op, self.last_op = None, op
+        if op.kind is OpKind.POD_STOP:
+            lost = op.notes.get("temp_files", 0)
+            unsaved = op.notes.get("unsaved", 0)
+            files = f"一時領域のファイル{lost}件は消えました（うち未保存 {unsaved}件）。" if lost else ""
+            message = f"Podは停止済みです。{self._final_cost_text()}{files}"
+        elif op.target is not None:
+            message = f"「{ai_name(op.target)}」を利用できます。応答も確認しました。"
+        else:
+            message = (
+                f"「{ai_name(op.source or '')}」を終了し、VRAMの解放を確認しました。"
+                "Podは稼働中です。利用料金は続きます。"
+            )
+        self.journal.add(
+            self._op_target(op), self._op_name(op), LogResult.SUCCESS, message, notify=True
+        )
+
+    # --- アイドル停止 -------------------------------------------------
+
+    def _step_idle(self) -> bool:
+        holds = self.idle_holds()
+        event = self.idle.evaluate(
+            self.clock.session_now(), self.settings.idle, holds, self._idle_applies()
+        )
+        if event is None:
+            return False
+        rules = self.settings.idle
+        reasons = "、".join(hold.label for hold in holds)
+        if event is IdleEvent.NOTICE:
+            self.journal.add(
+                "Pod",
+                "アイドル停止",
+                LogResult.STARTED,
+                f"操作のない時間が期限に達しました。{rules.notice_minutes}分後にPodを停止します。",
+                remedy="続けて使う場合は「延長」か「停止を取り消す」を選んでください。",
+            )
+        elif event is IdleEvent.NOTICE_WITHDRAWN:
+            self.journal.add(
+                "Pod",
+                "アイドル停止",
+                LogResult.HELD,
+                f"停止の予告を取り下げました。理由：{reasons}。",
+                notify=True,
+            )
+        elif event is IdleEvent.OVERDUE_HELD:
+            self.journal.add(
+                "Pod",
+                "アイドル停止",
+                LogResult.HELD,
+                f"期限に達しましたが、停止を保留しています。理由：{reasons}。",
+                notify=True,
+            )
+        elif event is IdleEvent.STOP:
+            self.idle.restart(self.clock.session_now())
+            self._begin_pod_stop("idle")
+        return True
+
+    # ------------------------------------------------------------------
+    # 補助
+    # ------------------------------------------------------------------
+
+    def _require_service(self, service_id: str) -> None:
+        if service_id not in SPECS:
+            raise CommandError("NOT_FOUND", "用途の指定が正しくありません。", status=404)
+
+    @staticmethod
+    def _refuse(reason: str | None) -> None:
+        if reason is not None:
+            raise CommandError("NOT_ALLOWED", reason)
+
+    def _touch(self) -> None:
+        """ボタンなどの明示的な操作。予告が出ていれば取り下げて数え直す。"""
+        if self.idle.in_notice:
+            self.journal.add(
+                "Pod",
+                "アイドル停止",
+                LogResult.CANCELLED,
+                "操作があったため、停止の予告を取り下げました。",
+            )
+        self.idle.restart(self.clock.session_now())
+
+    def _final_cost_text(self) -> str:
+        amount = format_usd(accrued_cost(self.obs.pod.uptime_seconds, self.settings.rate))
+        return f"今回の推定稼働料金は{amount}米ドルで止まりました。"
+
+    def _log_failure(self, target: str, operation: str, failure: Failure) -> None:
+        stage = (
+            f"失敗した段階：{failure.stage_number}/{failure.stage_total} {failure.stage_label}。"
+            if failure.stage_label
+            else ""
+        )
+        self.journal.add(
+            target,
+            operation,
+            LogResult.FAILED,
+            f"{stage}{failure.cause}{failure.effect}",
+            remedy=" ".join(failure.remedies),
+            code=failure.code,
+            raw=failure.raw,
+            notify=True,
+        )
+
+    @staticmethod
+    def _op_target(op: Operation) -> str:
+        if op.kind is OpKind.POD_STOP:
+            return "Pod"
+        return ai_name(op.target or op.source or "")
+
+    @staticmethod
+    def _op_name(op: Operation) -> str:
+        if op.kind is OpKind.POD_STOP:
+            return "停止（アイドル停止）" if op.reason == "idle" else "停止"
+        if op.kind is OpKind.RECOVER:
+            return "復旧と起動" if op.target else "復旧"
+        return {OpKind.START: "起動", OpKind.SWITCH: "切替", OpKind.END: "終了"}[op.kind]
+
+    @staticmethod
+    def _op_start_message(op: Operation) -> str:
+        match op.kind:
+            case OpKind.START:
+                return f"「{ai_name(op.target or '')}」の起動を始めました。"
+            case OpKind.SWITCH:
+                return (
+                    f"「{ai_name(op.source or '')}」を終了し、"
+                    f"「{ai_name(op.target or '')}」へ切り替えます。"
+                )
+            case OpKind.END:
+                return f"「{ai_name(op.source or '')}」の終了を始めました。"
+            case OpKind.RECOVER if op.target:
+                return f"残った処理を片付けてから「{ai_name(op.target)}」を起動します。"
+            case OpKind.RECOVER:
+                return "残った処理の片付けとVRAMの確認をやり直します。"
+            case OpKind.POD_STOP if op.reason == "idle":
+                return "予告の時間が過ぎたため、Podの停止を始めました。"
+            case _:
+                return "Podの停止を始めました。停止を確認するまで利用料金は続きます。"

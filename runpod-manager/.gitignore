@@ -1,0 +1,5 @@
+# 起動中だけ置く、停止用の情報
+/.runtime/
+# 配布用のZIP
+/dist/
+__pycache__/

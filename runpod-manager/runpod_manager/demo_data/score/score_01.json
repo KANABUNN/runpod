@@ -1,0 +1,155 @@
+{
+ "time": "4/4",
+ "measures": [
+  {
+   "chord": "C",
+   "notes": [
+    {
+     "step": "E",
+     "octave": 4,
+     "length": 2
+    },
+    {
+     "step": "G",
+     "octave": 4,
+     "length": 2
+    },
+    {
+     "step": "C",
+     "octave": 5,
+     "length": 4
+    }
+   ]
+  },
+  {
+   "chord": "G",
+   "notes": [
+    {
+     "step": "B",
+     "octave": 4,
+     "length": 2
+    },
+    {
+     "step": "A",
+     "octave": 4,
+     "length": 2
+    },
+    {
+     "step": "G",
+     "octave": 4,
+     "length": 4
+    }
+   ]
+  },
+  {
+   "chord": "F",
+   "notes": [
+    {
+     "step": "A",
+     "octave": 4,
+     "length": 2
+    },
+    {
+     "step": "C",
+     "octave": 5,
+     "length": 2
+    },
+    {
+     "step": "E",
+     "octave": 5,
+     "length": 3
+    },
+    {
+     "step": "D",
+     "octave": 5,
+     "length": 1
+    }
+   ]
+  },
+  {
+   "chord": "G",
+   "notes": [
+    {
+     "step": "D",
+     "octave": 5,
+     "length": 8
+    }
+   ]
+  },
+  {
+   "chord": "Am",
+   "notes": [
+    {
+     "step": "C",
+     "octave": 5,
+     "length": 2
+    },
+    {
+     "step": "B",
+     "octave": 4,
+     "length": 2
+    },
+    {
+     "step": "A",
+     "octave": 4,
+     "length": 4
+    }
+   ]
+  },
+  {
+   "chord": "C",
+   "notes": [
+    {
+     "step": "G",
+     "octave": 4,
+     "length": 2
+    },
+    {
+     "step": "A",
+     "octave": 4,
+     "length": 2
+    },
+    {
+     "step": "E",
+     "octave": 4,
+     "length": 4
+    }
+   ]
+  },
+  {
+   "chord": "F",
+   "notes": [
+    {
+     "step": "F",
+     "octave": 4,
+     "length": 2
+    },
+    {
+     "step": "A",
+     "octave": 4,
+     "length": 2
+    },
+    {
+     "step": "G",
+     "octave": 4,
+     "length": 2
+    },
+    {
+     "step": "B",
+     "octave": 4,
+     "length": 2
+    }
+   ]
+  },
+  {
+   "chord": "C",
+   "notes": [
+    {
+     "step": "C",
+     "octave": 5,
+     "length": 8
+    }
+   ]
+  }
+ ]
+}

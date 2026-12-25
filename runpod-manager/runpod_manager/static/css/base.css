@@ -1,0 +1,272 @@
+/* 色・文字・余白の基準。色の指定はこのファイルの変数に集める */
+
+:root {
+  color-scheme: light dark;
+
+  --font: "BIZ UDPGothic", "Yu Gothic UI", "Hiragino Sans", Meiryo, "Noto Sans JP", sans-serif;
+  --mono: "Cascadia Mono", Consolas, "BIZ UDGothic", "MS Gothic", monospace;
+
+  --strip-height: 44px;
+  --tabbar-height: 0px;
+  --radius: 12px;
+  --radius-small: 8px;
+
+  --page: #eef1f4;
+  --surface: #ffffff;
+  --sunken: #f5f7f9;
+  --ink: #17212b;
+  --ink-2: #45525f;
+  --ink-3: #5a6875;
+  --line: #d8dfe6;
+  --control: #7f8d9b;
+  --shadow: 0 1px 2px rgb(23 33 43 / 0.06), 0 2px 8px rgb(23 33 43 / 0.05);
+  --shadow-float: 0 8px 32px rgb(23 33 43 / 0.24);
+
+  --primary: #1d5fbf;
+  --primary-hover: #184f9f;
+  --primary-soft: #e6effb;
+  --on-primary: #ffffff;
+  --focus: #1d5fbf;
+
+  --ready: #0a6b35;
+  --ready-soft: #e0f3e7;
+  --busy: #5536b8;
+  --busy-soft: #ece8fb;
+  --off: #45525f;
+  --off-soft: #e9edf1;
+  --warn: #7a4700;
+  --warn-soft: #fff0d6;
+  --warn-line: #e3b264;
+  --error: #a8201a;
+  --error-soft: #fce9e7;
+  --error-line: #e2958f;
+  --danger: #b3261e;
+  --danger-hover: #8f1d17;
+  --on-danger: #ffffff;
+
+  --demo: #ffe48a;
+  --demo-2: #fff2bf;
+  --demo-ink: #3d2f00;
+  --demo-line: #c9a227;
+
+  --meter: #257de0;
+  --meter-track: #d9e7f9;
+  --meter-warn: #b86b00;
+  --meter-warn-track: #fbe3bd;
+
+  /* 料金メーター。明るい画面でも暗い画面でも、同じ見た目にする */
+  --taxi: #16202a;
+  --taxi-2: #223040;
+  --taxi-line: #3a4a5a;
+  --taxi-ink: #f4f7fa;
+  --taxi-ink-2: #b9c6d3;
+  --taxi-lamp: #ffb938;
+  --taxi-stop: #ffb4ad;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page: #10161c;
+    --surface: #19212a;
+    --sunken: #141b22;
+    --ink: #e9eef3;
+    --ink-2: #b9c5d0;
+    --ink-3: #9caab8;
+    --line: #2f3b47;
+    --control: #73828f;
+    --shadow: none;
+    --shadow-float: 0 8px 32px rgb(0 0 0 / 0.6);
+
+    --primary: #7db1f7;
+    --primary-hover: #a3c8fa;
+    --primary-soft: #1d3350;
+    --on-primary: #0b1a2c;
+    --focus: #9cc4fa;
+
+    --ready: #7fd6a2;
+    --ready-soft: #173626;
+    --busy: #c0b0ff;
+    --busy-soft: #2d2650;
+    --off: #b9c5d0;
+    --off-soft: #29343f;
+    --warn: #ffcb7d;
+    --warn-soft: #3a2c12;
+    --warn-line: #80632b;
+    --error: #ffaaa3;
+    --error-soft: #401e1c;
+    --error-line: #8c433d;
+    --danger: #ff9d95;
+    --danger-hover: #ffbcb6;
+    --on-danger: #3b0906;
+
+    --demo: #3d3410;
+    --demo-2: #2f280d;
+    --demo-ink: #ffe48a;
+    --demo-line: #857027;
+
+    --meter: #338ced;
+    --meter-track: #22384f;
+    --meter-warn: #e09a35;
+    --meter-warn-track: #43331a;
+
+    --taxi: #0b1117;
+    --taxi-2: #1b2733;
+    --taxi-line: #405061;
+  }
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+  scroll-padding-top: calc(var(--strip-height) + 72px);
+}
+
+body {
+  margin: 0;
+  background: var(--page);
+  color: var(--ink);
+  font-family: var(--font);
+  font-size: 16px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+
+/* 日本語を文節の切れ目で折り返す（対応していないブラウザーでは通常の折り返し） */
+h1,
+h2,
+h3,
+p,
+li,
+label,
+strong,
+button {
+  word-break: auto-phrase;
+}
+
+h1,
+h2,
+h3,
+p,
+ul,
+ol,
+dl,
+dd,
+figure,
+pre {
+  margin: 0;
+}
+
+ul,
+ol {
+  padding: 0;
+  list-style: none;
+}
+
+h1 {
+  font-size: 1.5rem;
+  line-height: 1.35;
+}
+
+h2 {
+  font-size: 1.125rem;
+  line-height: 1.45;
+}
+
+h3 {
+  font-size: 1rem;
+  line-height: 1.5;
+}
+
+h1:focus {
+  outline: none;
+}
+
+img {
+  display: block;
+  max-width: 100%;
+}
+
+audio {
+  display: block;
+  width: 100%;
+  min-width: 0;
+}
+
+button,
+input,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button,
+label,
+summary {
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: not-allowed;
+}
+
+code,
+pre {
+  font-family: var(--mono);
+  font-size: 0.9em;
+}
+
+a {
+  color: var(--primary);
+}
+
+:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.icon {
+  flex: none;
+  fill: none;
+  stroke: currentcolor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.icon-spin {
+  animation: spin 1.1s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .icon-spin {
+    animation-duration: 4s;
+  }
+
+  *,
+  *::before,
+  *::after {
+    transition: none !important;
+  }
+}

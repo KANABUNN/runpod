@@ -1,0 +1,6 @@
+# Linuxでも使うため、改行はLFにそろえる
+* text=auto eol=lf
+# Windows PowerShell 5.1 用
+*.ps1 text eol=crlf
+*.png binary
+*.wav binary
