@@ -4,6 +4,7 @@
 隠れているもの、無効なもの、ほかの部品に覆われているものは押せない。
 """
 
+import base64
 import http.client
 import json
 import os
@@ -60,6 +61,45 @@ _TARGET = """
     return { problem: `ほかの部品に覆われています（${hit?.className ?? 'なし'}）` };
   return { x, y };
 })(%s, %s)
+"""
+
+
+# 画面を出さないChromeでは、保存先を選ぶ画面がすぐに取り消される。その代わりに、ブラウザーの中の
+# 保存領域（OPFS）へ、選んだ直後と同じ空のファイルを作って返す。書き込み、閉じる処理、大きさの確認、
+# 片付けは、Chromeの本物の機能がそのまま動く
+_PLACES = """
+(() => {
+  window.chosen = [];
+  window.showSaveFilePicker = async (options) => {
+    if (!navigator.userActivation.isActive) {
+      throw new DOMException('Must be handling a user gesture to show a file picker.', 'SecurityError');
+    }
+    chosen.push(options);
+    const folder = await navigator.storage.getDirectory();
+    const handle = await folder.getFileHandle(options.suggestedName, { create: true });
+    // 同じ名前のファイルがあっても、選んだ時点で空になる
+    await WritableStream.prototype.close.call(await handle.createWritable());
+    return handle;
+  };
+})()
+"""
+
+_CLEAR_PLACES = """
+navigator.storage.getDirectory().then(async (folder) => {
+  for (const name of await Array.fromAsync(folder.keys())) await folder.removeEntry(name);
+})
+"""
+
+_SAVED_FILES = """
+navigator.storage.getDirectory().then(async (folder) => {
+  const files = [];
+  for await (const handle of folder.values()) {
+    if (handle.name.endsWith('.crswap')) continue; // 閉じ終えるまで、Chromeが書き込みに使う一時ファイル
+    const data = new Uint8Array(await (await handle.getFile()).arrayBuffer());
+    files.push([handle.name, btoa(Array.from(data, (byte) => String.fromCharCode(byte)).join(''))]);
+  }
+  return files;
+})
 """
 
 
@@ -128,6 +168,19 @@ class AppServer:
         if response.status != 200:
             raise AssertionError(f"準備の操作 {command} が断られました：{answer}")
         return answer
+
+    def read(self, path: str) -> bytes:
+        """成果物の中身を、画面を通さずに受け取る。"""
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        try:
+            connection.request("GET", f"/api/{path}")
+            response = connection.getresponse()
+            data = response.read()
+        finally:
+            connection.close()
+        if response.status != 200:
+            raise AssertionError(f"{path} を受け取れません：{data.decode(errors='replace')}")
+        return data
 
     def stop(self) -> int:
         """`--stop` で終了し、終了コードを返す。"""
@@ -233,6 +286,12 @@ class Screen:
         self.page.wait("!document.querySelector('.theme-menu').matches(':popover-open')")
         self.page.wait(f"fetch('api/state').then((r) => r.json()).then((s) => s.appearance.theme === '{value}')")
 
+    def choose_places(self) -> None:
+        """これから保存先を選ぶ画面が出たら、候補の名前のまま「保存」を押したことにする。"""
+        self.page.evaluate(_CLEAR_PLACES)
+        self.page.call("Page.addScriptToEvaluateOnNewDocument", source=_PLACES)
+        self.page.evaluate(_PLACES)
+
     # --- 準備（画面の部品を通さずに行う） -----------------------------------
 
     def ready(self, service: str) -> None:
@@ -328,6 +387,11 @@ class Screen:
     @property
     def logs(self) -> list[dict[str, Any]]:
         return self.page.evaluate("fetch('api/logs').then((r) => r.json()).then((b) => b.entries)")
+
+    @property
+    def saved_files(self) -> dict[str, bytes]:
+        """選んだ保存先にあるファイルの、名前と中身。`choose_places` の後で使う。"""
+        return {name: base64.b64decode(data) for name, data in self.page.evaluate(_SAVED_FILES)}
 
     @property
     def ai_states(self) -> dict[str, str]:

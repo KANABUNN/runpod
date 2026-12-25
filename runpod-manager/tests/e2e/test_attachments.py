@@ -10,6 +10,7 @@ from tests.e2e.cdp import PageError
 from tests.e2e.test_acceptance import FileTest
 from tests.e2e.test_details import DetailTest
 from tests.e2e.test_layout import StateTest
+from tests.support import acknowledged
 
 NOTICE = ".left-out"
 
@@ -375,8 +376,7 @@ class PreviewCleanup(PreviewTest):
         draft = self.picture("書きかけの画像.png")
         page.set_files("#chat-images", [draft])
         self.assert_alive(first.name, second.name, draft.name)
-        unsaved = screen.state["unsaved"]
-        self.server.post("pod/stop", acknowledged=unsaved)
+        self.server.post("pod/stop", acknowledged=acknowledged(screen.state))
         screen.caught_up(self.server.post("demo/advance", seconds=30)["state"])
         self.assertEqual(screen.state["workspace"]["messages"], [])
         self.assert_alive(draft.name)

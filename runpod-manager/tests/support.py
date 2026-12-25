@@ -23,6 +23,15 @@ JOBS: dict[str, dict[str, Any]] = {
 }
 
 
+def acknowledged(state: dict[str, Any]) -> list[dict[str, Any]]:
+    """停止の確認画面が送るもの。いま未保存のファイルすべての、IDと版。"""
+    return [
+        {"id": f["id"], "version": f["version"]}
+        for f in state["files"]
+        if f["id"] in state["unsaved"]
+    ]
+
+
 class Demo:
     def __init__(self) -> None:
         self.runtime = DemoRuntime(real_time=lambda: 0.0, wall_now=lambda: START)
@@ -60,10 +69,20 @@ class Demo:
         )
         return result["data"]["job"]
 
-    def save(self, *files: str) -> None:
+    def receive(self, *files: str) -> tuple[str, bytes]:
+        """画面と同じように転送を始め、中身を受け取るところまで進める。"""
         transfer = self.run("files/export", files=list(files))["data"]["transfer"]
         self.wait(2)
+        return transfer, self.api.export(transfer).data
+
+    def save(self, *files: str) -> None:
+        """受け取って、書き終えたことを知らせる。"""
+        transfer, _ = self.receive(*files)
         self.run("files/saved", transfer=transfer)
+
+    def stop_pod(self) -> None:
+        """いまの未保存の一覧を確認したうえで、停止する。"""
+        self.run("pod/stop", acknowledged=acknowledged(self.state))
 
     def idle_rules(self, *, enabled: bool = True, idle: int = 15, notice: int = 2) -> None:
         self.run(

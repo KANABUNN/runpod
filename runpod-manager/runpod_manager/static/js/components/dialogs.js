@@ -1,5 +1,6 @@
 import { h, tags } from '../lib/vdom.js';
 import { Icon } from './icons.js';
+import { EvacuationBadge } from './results.js';
 import { Button, DemoTag, Progress } from './ui.js';
 import {
   closeDialog,
@@ -242,8 +243,9 @@ function StopDialog({ acknowledgedFor }) {
   const { server } = store;
   const unsaved = server.files.filter((file) => server.unsaved.includes(file.id));
   const ids = unsaved.map((file) => file.id);
-  // 確認したあとで成果物が増えたら、もう一度確認してもらう
-  const list = ids.join(',');
+  const unconfirmed = unsaved.some((file) => file.evacuation === 'unconfirmed');
+  // 確認したあとで成果物が増えたり、同じファイルの中身が変わったりしたら、もう一度確認してもらう
+  const list = unsaved.map((file) => `${file.id}:${file.version}:${file.evacuation}`).join(',');
   const acknowledged = acknowledgedFor === list;
   const blockers = server.pod.stop_blockers;
   const running = server.current ? service(server.current) : null;
@@ -262,7 +264,7 @@ function StopDialog({ acknowledgedFor }) {
             icon: 'power',
             busy: isPending('pod/stop'),
             disabled: !ready,
-            onclick: () => confirmPodStop(ids),
+            onclick: () => confirmPodStop(unsaved),
             'data-act': 'confirm-stop',
           },
           'Podを停止する（模擬）',
@@ -294,20 +296,30 @@ function StopDialog({ acknowledgedFor }) {
                   { key: file.id },
                   span({ class: 'file-name', translate: 'no' }, file.name),
                   span({ class: 'file-size' }, bytes(file.size_bytes)),
+                  file.evacuation === 'unconfirmed' ? h(EvacuationBadge, { file }) : null,
                 ),
               ),
             ),
+            unconfirmed
+              ? p(null, '「保存未確認」のものは、手元に残っているとは限りません。保存先で中身を確かめてください。')
+              : null,
             h(
               Button,
               {
                 icon: 'save',
-                busy: isPending(`save:${list}`),
+                busy: isPending(`save:${ids.join(',')}`),
                 disabled: Boolean(server.pod.blocked_reason) || server.transfers.length > 0,
                 onclick: () => saveFiles(ids),
                 'data-act': 'save-all',
               },
               ids.length > 1 ? `${ids.length}件をまとめて手元に保存（ZIP）` : '手元に保存',
             ),
+            acknowledgedFor && !acknowledged
+              ? p(
+                  { class: 'dialog-warning', role: 'alert' },
+                  '確認した後に、未保存の成果物が変わりました。いまの一覧を確かめ、もう一度チェックを入れてください。',
+                )
+              : null,
             label(
               { class: 'checkbox' },
               input({

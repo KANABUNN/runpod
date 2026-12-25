@@ -10,6 +10,8 @@
 - 操作は「要求」であり、完了したかどうかは次の `observe()` で確かめる。
 - 要求が届いたか分からないときも `MonitorUnavailable` を送出する。管理側は状態を「不明」にし、
   再接続後に実際の状態から判断する。同じ要求を自動で送り直すことはない。
+- 手元への保存では、画面へ渡した内容の版を覚えておく。結果を反映するのは、
+  いまも同じ版のファイルだけにする。渡した後に更新された内容を「保存済み」にしない。
 """
 
 from dataclasses import dataclass, field
@@ -65,13 +67,32 @@ class Area(StrEnum):
 
 
 class Evacuation(StrEnum):
-    """持ち出し状況。UNSAVED だけが、停止前の警告と自動停止の保留の対象になる。"""
+    """持ち出し状況。いまの内容（いまの版）について表す。"""
 
     UNSAVED = "unsaved"
+    # ブラウザーへ渡したが、保存先に書き終えたかどうかを確かめられない
+    UNCONFIRMED = "unconfirmed"
+    # 保存先に書き終えたことを確かめた
     SAVED = "saved"
     NOT_NEEDED = "not_needed"
     LOCAL_ORIGINAL = "local_original"
     PERSISTENT = "persistent"
+
+    @property
+    def at_risk(self) -> bool:
+        """停止すると失うおそれがある。停止前の警告と、自動停止の保留の対象にする。"""
+        return self in (Evacuation.UNSAVED, Evacuation.UNCONFIRMED)
+
+
+class SaveResult(StrEnum):
+    """画面が知らせる、手元への保存の結果。"""
+
+    # 保存先に書き終えたことを確かめた
+    WRITTEN = "written"
+    # ブラウザーのダウンロードに渡した。書き終えたかどうかは確かめられない
+    UNCONFIRMED = "unconfirmed"
+    # 受け取れなかった、または書き込めなかった
+    FAILED = "failed"
 
 
 @dataclass(frozen=True)
@@ -127,12 +148,14 @@ class JobReading:
 
 @dataclass(frozen=True)
 class TransferReading:
-    """手元への持ち出し。`ready` になったら画面が受け取り、完了を知らせる。"""
+    """手元への持ち出し。`ready` になったら画面が受け取り、保存の結果を知らせる。"""
 
     id: str
     file_ids: tuple[str, ...]
     ready: bool
     progress: float
+    # 中身を画面へ渡したか。渡す前に届いた「保存できた」という知らせは受け付けない
+    fetched: bool = False
 
 
 @dataclass(frozen=True)
@@ -151,6 +174,8 @@ class FileReading:
     preview: dict[str, Any] | None = None
     # どの依頼の結果か
     job: str | None = None
+    # 内容の版。中身が変わるたびに進む
+    version: int = 1
 
 
 @dataclass(frozen=True)
@@ -233,7 +258,8 @@ class PodBackend(Protocol):
     # ファイル
     def register_input(self, file: InputFile) -> str: ...
     def begin_export(self, file_ids: tuple[str, ...]) -> str: ...
-    def finish_export(self, transfer_id: str) -> tuple[str, ...]: ...
+    # 返すのは、渡した内容がいまも変わっていないファイルのID。結果はそのファイルにだけ反映する
+    def finish_export(self, transfer_id: str, result: SaveResult) -> tuple[str, ...]: ...
     def set_evacuation_needed(self, file_id: str, needed: bool) -> None: ...
     def read_file(self, file_id: str) -> FileContent: ...
     def read_export(self, transfer_id: str) -> FileContent: ...

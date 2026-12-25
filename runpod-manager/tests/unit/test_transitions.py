@@ -6,7 +6,7 @@ from typing import Any
 
 from runpod_manager.backend.base import MonitorUnavailable
 from runpod_manager.core.failures import start_crashed
-from tests.support import JOBS, START, Demo
+from tests.support import JOBS, START, Demo, acknowledged
 
 SERVICES = ("chat", "tts", "image", "music", "score")
 
@@ -437,16 +437,15 @@ class PodStop(unittest.TestCase):
         demo.start("image")
         demo.submit("image")
         demo.wait(20)
-        [output] = demo.files(kind="output")
         self.assertEqual(demo.refused("pod/stop", acknowledged=[]).code, "UNSAVED_CHANGED")
+        seen = acknowledged(demo.state)
+        self.assertEqual(len(seen), 1)
         # 確認した後に成果物が増えた場合
         demo.submit("image")
         demo.wait(20)
-        self.assertEqual(
-            demo.refused("pod/stop", acknowledged=[output["id"]]).code, "UNSAVED_CHANGED"
-        )
+        self.assertEqual(demo.refused("pod/stop", acknowledged=seen).code, "UNSAVED_CHANGED")
         self.assertEqual(demo.state["pod"]["state"], "running")
-        demo.run("pod/stop", acknowledged=demo.state["unsaved"])
+        demo.stop_pod()
         demo.wait(20)
         self.assertEqual(demo.state["pod"]["state"], "stopped")
 
@@ -469,7 +468,7 @@ class PodStop(unittest.TestCase):
         demo = Demo()
         demo.run("demo/prepare", preset="unsaved")
         persistent = len(demo.files(area="persistent"))
-        demo.run("pod/stop", acknowledged=demo.state["unsaved"])
+        demo.stop_pod()
         demo.wait(20)
         self.assertEqual(demo.files(area="temp"), [])
         self.assertEqual(len(demo.files(area="persistent")), persistent)

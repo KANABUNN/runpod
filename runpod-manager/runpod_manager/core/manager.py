@@ -5,6 +5,7 @@
 手順も自動停止も先へ進めない。
 """
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
@@ -22,7 +23,9 @@ from ..backend.base import (
     Observation,
     PodBackend,
     PodPhase,
+    SaveResult,
     ServiceReading,
+    TransferReading,
 )
 from . import failures
 from .billing import DEFAULT_RATE, accrued_cost, format_usd
@@ -138,6 +141,8 @@ class Manager:
         self._last_tick = clock.ops_now()
         self._job_status: dict[str, JobStatus] = {}
         self._job_requests: dict[str, str] = {}
+        # 結果の知らせを待っている、手元への保存
+        self._exports: dict[str, TransferReading] = {}
         self.obs: Observation = backend.observe()
         self._pod_phase = self.obs.pod.phase
 
@@ -167,7 +172,14 @@ class Manager:
         ]
 
     def unsaved_files(self) -> list[FileReading]:
-        return [f for f in self.obs.files if f.evacuation is Evacuation.UNSAVED]
+        """いまの内容を手元に保存できたと、確かめられていないファイル。保存未確認も含める。"""
+        return [f for f in self.obs.files if f.evacuation.at_risk]
+
+    def _unsaved_counts(self) -> tuple[int, int]:
+        """未保存と、保存未確認の件数。"""
+        files = self.unsaved_files()
+        unconfirmed = sum(f.evacuation is Evacuation.UNCONFIRMED for f in files)
+        return len(files) - unconfirmed, unconfirmed
 
     def ai_state(self, service_id: str) -> AiState:
         """最後に確認できた状態。監視が切れている間の「不明」は表示側で重ねる。"""
@@ -223,9 +235,11 @@ class Manager:
             holds.append(Hold("queued", f"待ち行列に{len(jobs) - running}件あります"))
         if self.obs.transfers:
             holds.append(Hold("transfer", "転送中のファイルがあります"))
-        unsaved = len(self.unsaved_files())
+        unsaved, unconfirmed = self._unsaved_counts()
         if unsaved:
             holds.append(Hold("unsaved", f"未保存の成果物が{unsaved}件あります"))
+        if unconfirmed:
+            holds.append(Hold("unconfirmed", f"保存未確認の成果物が{unconfirmed}件あります"))
         return tuple(holds)
 
     def idle_status(self) -> IdleStatus:
@@ -437,17 +451,23 @@ class Manager:
     # Pod
     # ------------------------------------------------------------------
 
-    def stop_pod(self, acknowledged: list[str]) -> Outcome:
-        """Podを停止する。未保存の成果物は、確認した一覧と今の一覧が同じときだけ進む。"""
+    def stop_pod(self, acknowledged: list[tuple[str, int]]) -> Outcome:
+        """Podを停止する。未保存の成果物は、確認した一覧といまの一覧が、版まで同じときだけ進む。
+
+        `acknowledged` は、消えてもよいと確認したファイルのIDと版の組。確認した後に
+        同じファイルが更新された場合も、もう一度確認を求める。
+        """
         if self.op is not None and self.op.kind is OpKind.POD_STOP:
             return Outcome("already", "Podの停止処理中です。")
         blockers = self.pod_stop_blockers()
         if blockers:
             raise CommandError("STOP_BLOCKED", " ".join(blockers))
-        if set(acknowledged) != {f.id for f in self.unsaved_files()}:
+        if set(acknowledged) != {(f.id, f.version) for f in self.unsaved_files()}:
             raise CommandError(
                 "UNSAVED_CHANGED",
-                "未保存の成果物があります。一覧を確認し、消えてもよいことを確かめてください。",
+                "確認した後に、未保存の成果物が変わりました。いまの一覧を、もう一度確認してください。"
+                if acknowledged
+                else "未保存の成果物があります。一覧を確認し、消えてもよいことを確かめてください。",
             )
         self._touch()
         self._begin_pod_stop("user")
@@ -582,23 +602,59 @@ class Manager:
         transfer_id = self.backend.begin_export(tuple(f.id for f in targets))
         return Outcome("accepted", "転送を始めました。", {"transfer": transfer_id})
 
-    def finish_export(self, transfer_id: str) -> Outcome:
-        """画面がファイルの中身を受け取り終えたことの知らせ。ここで初めて保存済みにする。"""
+    def finish_export(self, transfer_id: str, result: SaveResult) -> Outcome:
+        """画面からの、保存の結果の知らせ。
+
+        書き終えたことを確かめた、という知らせで初めて保存済みにする。
+        渡した後に更新されたファイルは、手元にあるのが古い内容なので、未保存のまま残す。
+        """
         self._refuse(self.blocked_reason())
         transfer = next((t for t in self.obs.transfers if t.id == transfer_id), None)
-        if transfer is None or not transfer.ready:
+        if transfer is None or not (transfer.fetched or result is SaveResult.FAILED):
             raise CommandError("NOT_READY", "転送が完了していません。")
-        names = [f.name for f in self.obs.files if f.id in transfer.file_ids]
         self._touch()
-        self.backend.finish_export(transfer_id)
-        self.journal.add(
-            "ファイル",
-            "手元に保存",
-            LogResult.SUCCESS,
-            f"{'、'.join(names)} をブラウザーへ渡しました。保存先のフォルダーで確認してください。",
-            notify=True,
-        )
-        return Outcome("accepted", "手元に保存しました。")
+        same = self.backend.finish_export(transfer_id, result)
+        self._exports.pop(transfer_id, None)
+        if result is SaveResult.FAILED:
+            self.journal.add(
+                "ファイル",
+                "手元に保存",
+                LogResult.FAILED,
+                f"{self._names(transfer.file_ids)} を保存できませんでした。未保存のまま残しています。",
+                remedy="もう一度保存してください。繰り返すときは、保存先の空き容量を確かめるか、"
+                "別のフォルダーを選んでください。",
+            )
+            return Outcome("accepted", "未保存のまま残しました。")
+        if same and result is SaveResult.WRITTEN:
+            self.journal.add(
+                "ファイル",
+                "手元に保存",
+                LogResult.SUCCESS,
+                f"{self._names(same)} を手元に保存しました。",
+                notify=True,
+            )
+        elif same:
+            self.journal.add(
+                "ファイル",
+                "手元に保存",
+                LogResult.INFO,
+                f"{self._names(same)} をブラウザーのダウンロードに渡しました。"
+                "保存できたかどうかは、この画面では確認できません。保存先で中身を確かめてください。",
+                remedy="保存できていれば、「ファイル」の画面で「保存不要にする」を選ぶと、"
+                "停止前の警告と自動停止の保留から外れます。",
+                notify=True,
+            )
+        updated = [file_id for file_id in transfer.file_ids if file_id not in same]
+        if updated:
+            self.journal.add(
+                "ファイル",
+                "手元に保存",
+                LogResult.INFO,
+                f"{self._names(updated)} は、保存している間に更新されました。手元へ渡したのは更新前の"
+                "内容です。いまの内容は未保存なので、残す場合はもう一度保存してください。",
+                notify=True,
+            )
+        return Outcome("accepted", "保存の結果を反映しました。")
 
     def set_evacuation_needed(self, file_id: str, needed: bool) -> Outcome:
         self._refuse(self.blocked_reason())
@@ -612,6 +668,9 @@ class Manager:
             f"{target.name} を「{'未保存' if needed else '保存不要'}」にしました。",
         )
         return Outcome("accepted", "変更しました。")
+
+    def _names(self, file_ids: Iterable[str]) -> str:
+        return "、".join(f.name for f in self.obs.files if f.id in file_ids)
 
     def _temp_output(self, file_id: str) -> FileReading:
         found = next((f for f in self.obs.files if f.id == file_id), None)
@@ -674,6 +733,7 @@ class Manager:
             )
         self._note_pod_change()
         self._note_job_changes()
+        self._note_unanswered_exports()
 
     def lose_monitor(self, raw: str) -> None:
         """Podとやり取りできなくなった。再接続できるまで、状態を「不明」とする。"""
@@ -733,6 +793,23 @@ class Manager:
                     notify=True,
                 )
 
+    def _note_unanswered_exports(self) -> None:
+        """結果の知らせがないまま取り下げられた保存。途中で画面を閉じた場合などに起きる。"""
+        current = {t.id: t for t in self.obs.transfers}
+        lost = [t for key, t in self._exports.items() if key not in current]
+        self._exports = current
+        if self.obs.pod.phase is PodPhase.STOPPED:
+            return
+        for transfer in lost:
+            self.journal.add(
+                "ファイル",
+                "手元に保存",
+                LogResult.INFO,
+                f"{self._names(transfer.file_ids)} の保存が終わったことを確認できませんでした。"
+                "保存の途中で画面を閉じた場合などに起きます。",
+                remedy="いまの状態を「ファイル」の画面で確かめ、残す場合はもう一度保存してください。",
+            )
+
     # --- 手順 ---------------------------------------------------------
 
     def _begin(
@@ -783,7 +860,12 @@ class Manager:
         self._begin(OpKind.POD_STOP, self.occupant(), None, reason)
         assert self.op is not None
         temp_files = [f for f in self.obs.files if f.area is Area.TEMP]
-        self.op.notes = {"temp_files": len(temp_files), "unsaved": len(self.unsaved_files())}
+        unsaved, unconfirmed = self._unsaved_counts()
+        self.op.notes = {
+            "temp_files": len(temp_files),
+            "unsaved": unsaved,
+            "unconfirmed": unconfirmed,
+        }
 
     def _step_operation(self) -> bool:
         op = self.op
@@ -895,8 +977,10 @@ class Manager:
         self.op, self.last_op = None, op
         if op.kind is OpKind.POD_STOP:
             lost = op.notes.get("temp_files", 0)
-            unsaved = op.notes.get("unsaved", 0)
-            files = f"一時領域のファイル{lost}件は消えました（うち未保存 {unsaved}件）。" if lost else ""
+            unsaved = f"未保存 {op.notes.get('unsaved', 0)}件"
+            if op.notes.get("unconfirmed"):
+                unsaved += f"、保存未確認 {op.notes['unconfirmed']}件"
+            files = f"一時領域のファイル{lost}件は消えました（うち{unsaved}）。" if lost else ""
             message = f"Podは停止済みです。{self._final_cost_text()}{files}"
         elif op.target is not None:
             message = f"「{ai_name(op.target)}」を利用できます。応答も確認しました。"

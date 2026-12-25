@@ -134,7 +134,7 @@ export function SettingsView() {
           h(NumberField, { name: 'notice_minutes', title: '予告から停止まで', unit: '分', min: 1, max: 60, disabled: !values.idle_enabled, hint: 'この間に、延長か取り消しを選べます。' }),
           h(NumberField, { name: 'extend_minutes', title: '延長1回の時間', unit: '分', min: 5, max: 240, disabled: !values.idle_enabled, hint: '「延長する」を押したときに延ばす時間です。' }),
         ),
-        h(Note, { icon: 'pause' }, '処理中・待ち行列あり・転送中・未保存の成果物あり・状態不明のときは、自動停止を保留します。理由がなくなると、0分から数え直します。'),
+        h(Note, { icon: 'pause' }, '処理中・待ち行列あり・転送中・未保存や保存未確認の成果物あり・状態不明のときは、自動停止を保留します。理由がなくなると、0分から数え直します。'),
       ),
       div(
         { class: 'form-actions' },
