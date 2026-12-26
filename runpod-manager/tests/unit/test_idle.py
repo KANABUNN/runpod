@@ -3,7 +3,7 @@
 import unittest
 
 from runpod_manager.core.idle import IdleEvent, IdleRules, IdleWatcher
-from tests.support import MINUTE, Demo
+from tests.support import MINUTE, Demo, evacuation_request
 
 
 class T06IdleStop(unittest.TestCase):
@@ -141,7 +141,7 @@ class T06IdleStop(unittest.TestCase):
         demo.run("demo/prepare", preset="unsaved")
         demo.idle_rules()
         [output] = demo.state["unsaved"]
-        demo.run("files/evacuation", file=output, needed=False)
+        demo.run("files/evacuation", **evacuation_request(demo.state, output, needed=False))
         demo.wait(15 * MINUTE)
         self.assertEqual(self.phase(demo), "notice")
 
@@ -151,7 +151,7 @@ class T06IdleStop(unittest.TestCase):
         demo.run("demo/prepare", preset="unsaved")
         demo.idle_rules()
         demo.run("demo/hold", target="transfers", held=True)
-        demo.run("files/export", files=demo.state["unsaved"])
+        demo.export(*demo.state["unsaved"])
         self.assert_held(demo, "transfer")
 
     def test_held_while_unknown(self) -> None:

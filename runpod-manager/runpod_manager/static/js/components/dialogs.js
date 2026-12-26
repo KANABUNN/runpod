@@ -12,6 +12,7 @@ import {
   run,
   saveFiles,
 } from '../actions.js';
+import { forget, remember } from '../seen.js';
 import { service, store, update } from '../store.js';
 import { bytes } from '../lib/format.js';
 
@@ -264,7 +265,7 @@ function StopDialog({ acknowledgedFor }) {
             icon: 'power',
             busy: isPending('pod/stop'),
             disabled: !ready,
-            onclick: () => confirmPodStop(unsaved),
+            onclick: () => confirmPodStop(server.instance, unsaved),
             'data-act': 'confirm-stop',
           },
           'Podを停止する（模擬）',
@@ -320,25 +321,30 @@ function StopDialog({ acknowledgedFor }) {
                   '確認した後に、未保存の成果物が変わりました。いまの一覧を確かめ、もう一度チェックを入れてください。',
                 )
               : null,
-            label(
-              { class: 'checkbox' },
-              input({
-                type: 'checkbox',
-                checked: acknowledged,
-                onchange: (event) =>
-                  update((s) => {
-                    s.ui.dialog = {
-                      ...s.ui.dialog,
-                      acknowledgedFor: event.target.checked ? list : undefined,
-                    };
-                  }),
-              }),
-              span(null, `保存せずに停止し、${ids.length}件が消えてもかまいません`),
-            ),
+            h(LossCheckbox, { list, count: ids.length, checked: acknowledged }),
           ]
         : p(null, 'ありません。'),
     ),
     p({ class: 'dialog-hint' }, '停止したPodの起動は、Runpodコンソールで行います。この画面からは起動できません。'),
+  );
+}
+
+// 消えてもかまわないという確認。チェックを入れた人が見ていた一覧についての確認として覚える
+function LossCheckbox({ list, count, checked }) {
+  const key = 'pod/stop';
+  const seen = remember(key, list);
+  return label(
+    { class: 'checkbox' },
+    input({
+      type: 'checkbox',
+      checked,
+      onchange: (event) =>
+        update((s) => {
+          s.ui.dialog = { ...s.ui.dialog, acknowledgedFor: event.target.checked ? seen() : undefined };
+        }),
+      onunmount: () => forget(key),
+    }),
+    span(null, `保存せずに停止し、${count}件が消えてもかまいません`),
   );
 }
 

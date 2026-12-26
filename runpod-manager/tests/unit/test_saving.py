@@ -7,8 +7,9 @@
 import io
 import unittest
 import zipfile
+from typing import Any
 
-from tests.support import MINUTE, Demo, acknowledged
+from tests.support import MINUTE, Demo, evacuation_request, stop_request
 
 IDLE_STOP = 17 * MINUTE + 30  # 予告（15分）と停止（さらに2分）の時刻を過ぎるまで
 
@@ -38,6 +39,10 @@ class SavingTest(unittest.TestCase):
         self.demo.wait(12)
         return picture, self.talk("最初の質問")
 
+    def mark(self, seen: dict[str, Any], file_id: str, *, needed: bool) -> None:
+        """`seen` を表示している画面で、「保存不要にする」か「未保存に戻す」を選ぶ。"""
+        self.demo.run("files/evacuation", **evacuation_request(seen, file_id, needed=needed))
+
     def evacuation(self, file_id: str) -> str:
         [file] = self.demo.files(id=file_id)
         return file["evacuation"]
@@ -59,7 +64,7 @@ class Written(SavingTest):
         [history] = demo.state["unsaved"]
         demo.submit("chat", message="履歴の追記テスト", images=[])
         demo.wait(1.45)
-        transfer = demo.run("files/export", files=[history])["data"]["transfer"]
+        transfer = demo.export(history)
         demo.wait(1.70)
         old = demo.api.export(transfer).data
         demo.wait(0.10)
@@ -92,7 +97,7 @@ class Written(SavingTest):
         """保存02：中身を渡していない保存について、「保存できた」という知らせは受け付けない"""
         demo = self.demo
         picture = self.picture()
-        transfer = demo.run("files/export", files=[picture])["data"]["transfer"]
+        transfer = demo.export(picture)
         for ready in (False, True):
             with self.subTest(ready=ready):
                 self.assertEqual(demo.state["transfers"][0]["ready"], ready)
@@ -120,7 +125,7 @@ class Written(SavingTest):
         history = self.talk("最初の質問")
         demo.submit("chat", message="次の質問", images=[])
         demo.wait(3)
-        transfer = demo.run("files/export", files=[history])["data"]["transfer"]
+        transfer = demo.export(history)
         demo.wait(3)
         data = demo.api.export(transfer).data
         self.assertIn("次の質問".encode(), data)
@@ -140,7 +145,6 @@ class Written(SavingTest):
         self.assertIn("保存している間に更新されました", entry["message"])
         self.assertIn("更新前の内容", entry["message"])
         self.assertNotEqual(entry["result"], "success")
-        self.assertIn(entry["id"], [event["id"] for event in demo.state["events"]])
 
     def test_only_the_updated_part_of_a_zip_stays_unsaved(self) -> None:
         """保存06：ZIPでまとめて保存している間に会話が増えたら、会話履歴だけを未保存に残す"""
@@ -204,7 +208,7 @@ class NotWritten(SavingTest):
                 if received:
                     transfer, _ = demo.receive(picture)
                 else:
-                    transfer = demo.run("files/export", files=[picture])["data"]["transfer"]
+                    transfer = demo.export(picture)
                 demo.run("files/failed", transfer=transfer)
                 self.assertEqual(demo.state["transfers"], [])
                 self.assertEqual(self.evacuation(picture), "unsaved")
@@ -277,7 +281,7 @@ class NotWritten(SavingTest):
         """保存10：受け取りに来ないまま取り下げたものは、渡していないので未保存のままにする"""
         demo = self.demo
         picture = self.picture()
-        demo.run("files/export", files=[picture])
+        demo.export(picture)
         demo.wait(60)
         self.assertEqual(demo.state["transfers"], [])
         self.assertEqual(self.evacuation(picture), "unsaved")
@@ -315,11 +319,11 @@ class Stopping(SavingTest):
         demo = self.demo
         demo.start("chat")
         history = self.talk("最初の質問")
-        seen = acknowledged(demo.state)
-        self.assertEqual(seen, [{"id": history, "version": 1}])
+        seen = stop_request(demo.state)
+        self.assertEqual(seen["acknowledged"], [{"id": history, "version": 1}])
         self.talk("次の質問")
         self.assertEqual(demo.state["unsaved"], [history])
-        error = demo.refused("pod/stop", acknowledged=seen)
+        error = demo.refused("pod/stop", **seen)
         self.assertEqual(error.code, "UNSAVED_CHANGED")
         self.assertIn("確認した後に", error.message)
         self.assertEqual(demo.state["pod"]["state"], "running")
@@ -335,11 +339,11 @@ class Stopping(SavingTest):
         picture, _ = self.picture_and_chat()
         transfer, _ = demo.receive(picture)
         demo.run("files/unconfirmed", transfer=transfer)
-        self.assertEqual(demo.refused("pod/stop", acknowledged=[]).code, "UNSAVED_CHANGED")
-        history_only = [item for item in acknowledged(demo.state) if item["id"] != picture]
-        self.assertEqual(
-            demo.refused("pod/stop", acknowledged=history_only).code, "UNSAVED_CHANGED"
-        )
+        seen = stop_request(demo.state)
+        history_only = [item for item in seen["acknowledged"] if item["id"] != picture]
+        for part in ([], history_only):
+            error = demo.refused("pod/stop", **{**seen, "acknowledged": part})
+            self.assertEqual(error.code, "UNSAVED_CHANGED")
         demo.stop_pod()
         demo.wait(20)
         self.assertIn("うち未保存 1件、保存未確認 1件", demo.logs[0]["message"])
@@ -348,19 +352,18 @@ class Stopping(SavingTest):
         """保存08：確認の一覧は、IDと版の組だけを受け付ける"""
         demo = self.demo
         picture = self.picture()
-        for item in (
+        for value in (
             picture,
-            {"id": picture},
-            {"id": picture, "version": "1"},
-            {"id": picture, "version": True},
-            {"id": picture, "version": 1, "name": "a.png"},
-            {"id": 1, "version": 1},
+            [picture],
+            [{"id": picture}],
+            [{"id": picture, "version": "1"}],
+            [{"id": picture, "version": True}],
+            [{"id": picture, "version": 1, "name": "a.png"}],
+            [{"id": 1, "version": 1}],
         ):
-            with self.subTest(item=item):
-                self.assertEqual(
-                    demo.refused("pod/stop", acknowledged=[item]).code, "INVALID_INPUT"
-                )
-        self.assertEqual(demo.refused("pod/stop", acknowledged=picture).code, "INVALID_INPUT")
+            with self.subTest(value=value):
+                error = demo.refused("pod/stop", instance=demo.instance, acknowledged=value)
+                self.assertEqual(error.code, "INVALID_INPUT")
         self.assertEqual(demo.state["pod"]["state"], "running")
 
     def test_idle_stop_waits_for_both_kinds(self) -> None:
@@ -384,6 +387,40 @@ class Stopping(SavingTest):
         self.assertEqual(demo.state["pod"]["state"], "stopped")
 
 
+class Notices(SavingTest):
+    """保存の結果のお知らせ。保存先で付けた名前は画面だけが知っている。"""
+
+    def notices(self) -> list[str]:
+        """サーバーから出す、保存についてのお知らせ。"""
+        events = self.demo.state["events"]
+        return [event["message"] for event in events if event["operation"] == "手元に保存"]
+
+    def test_written_files_are_told_by_the_screen(self) -> None:
+        """保存14：書き終えた知らせには、渡した後に更新されたファイルを返す。お知らせは画面に任せ、ログには残す"""
+        demo = self.demo
+        picture, history = self.picture_and_chat()
+        transfer, _ = demo.receive(picture, history)
+        self.talk("次の質問")
+        self.assertEqual(demo.run("files/saved", transfer=transfer)["data"], {"updated": [history]})
+        transfer, _ = demo.receive(history)
+        self.assertEqual(demo.run("files/saved", transfer=transfer)["data"], {"updated": []})
+        self.assertEqual(self.notices(), [])
+        entries = [e for e in demo.logs if e["operation"] == "手元に保存"]
+        self.assertEqual([e["result"] for e in entries], ["success", "info", "success"])
+        self.assertIn("名前を変えて保存した場合も、ここには元の名前を記録します", entries[0]["message"])
+
+    def test_downloads_are_told_by_the_server(self) -> None:
+        """保存14：ダウンロードに渡しただけのときは、画面も保存名を知らないので、これまでどおりサーバーから知らせる"""
+        demo = self.demo
+        picture, history = self.picture_and_chat()
+        transfer, _ = demo.receive(picture, history)
+        self.talk("次の質問")
+        demo.run("files/unconfirmed", transfer=transfer)
+        updated, handed_over = self.notices()
+        self.assertIn("保存している間に更新されました", updated)
+        self.assertIn("この画面では確認できません", handed_over)
+
+
 class ChosenByTheUser(SavingTest):
     """利用者が自分で決めた扱い。"""
 
@@ -395,10 +432,10 @@ class ChosenByTheUser(SavingTest):
                 demo.run("demo/prepare", preset=state)
                 demo.idle_rules()
                 [file_id] = demo.state["unsaved"]
-                demo.run("files/evacuation", file=file_id, needed=False)
+                self.mark(demo.state, file_id, needed=False)
                 self.assertEqual(self.evacuation(file_id), "not_needed")
                 self.assertEqual((demo.state["unsaved"], self.holds()), ([], []))
-                demo.run("pod/stop", acknowledged=[])
+                demo.run("pod/stop", instance=demo.instance, acknowledged=[])
                 demo.wait(20)
                 self.assertEqual(demo.state["pod"]["state"], "stopped")
 
@@ -407,7 +444,7 @@ class ChosenByTheUser(SavingTest):
         demo = self.demo
         demo.start("chat")
         history = self.talk("最初の質問")
-        demo.run("files/evacuation", file=history, needed=False)
+        self.mark(demo.state, history, needed=False)
         self.talk("次の質問")
         self.assertEqual(self.evacuation(history), "unsaved")
 
@@ -422,7 +459,7 @@ class ChosenByTheUser(SavingTest):
         ):
             with self.subTest(result=result):
                 transfer, _ = demo.receive(picture)
-                demo.run("files/evacuation", file=picture, needed=False)
+                self.mark(demo.state, picture, needed=False)
                 demo.run(result, transfer=transfer)
                 self.assertEqual(self.evacuation(picture), expected)
 

@@ -16,6 +16,7 @@ import tempfile
 import threading
 import time
 import unittest
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -76,10 +77,40 @@ _PLACES = """
     }
     chosen.push(options);
     const folder = await navigator.storage.getDirectory();
-    const handle = await folder.getFileHandle(options.suggestedName, { create: true });
+    const handle = await folder.getFileHandle(window.saveAs ?? options.suggestedName, { create: true });
     // 同じ名前のファイルがあっても、選んだ時点で空になる
     await WritableStream.prototype.close.call(await handle.createWritable());
     return handle;
+  };
+})()
+"""
+
+# 書き終える直前で止める。go() を呼ぶと、本物の処理へ進む
+_HOLD_CLOSE = """
+(() => {
+  window.closing = false;
+  const gate = new Promise((resolve) => { window.go = resolve; });
+  FileSystemWritableFileStream.prototype.close = async function () {
+    window.closing = true;
+    await gate;
+    return WritableStream.prototype.close.call(this);
+  };
+})()
+"""
+
+# 定期通信の1回を止める。その応答が届くまで次の回は始まらないので、画面は古い表示のまま残る。
+# 操作の通信と、断られた後に最新の状態を取り直す通信は、そのまま通る
+_FREEZE = """
+(() => {
+  const real = window.fetch;
+  const gate = new Promise((resolve) => { window.thaw = resolve; });
+  window.frozen = false;
+  window.fetch = async (url, options) => {
+    if (url === 'api/state' && !window.frozen) {
+      window.frozen = true;
+      await gate;
+    }
+    return real(url, options);
   };
 })()
 """
@@ -220,7 +251,10 @@ class Screen:
 
     # --- 操作 ---------------------------------------------------------
 
-    def _target(self, selector: str, text: str | None, timeout: float) -> tuple[float, float]:
+    def locate(
+        self, selector: str, text: str | None = None, timeout: float = 10
+    ) -> tuple[float, float]:
+        """押せるようになるまで待ち、押す場所を返す。"""
         expression = _TARGET % (_FIND, json.dumps(selector), json.dumps(text))
         end = time.monotonic() + timeout
         while True:
@@ -232,16 +266,22 @@ class Screen:
             time.sleep(0.05)
 
     def click(
-        self, selector: str, text: str | None = None, *, times: int = 1, timeout: float = 10
+        self,
+        selector: str,
+        text: str | None = None,
+        *,
+        times: int = 1,
+        timeout: float = 10,
+        held: Callable[[], None] | None = None,
     ) -> None:
-        """押せるようになるまで待って押す。`times` は同じ場所の連打。"""
-        x, y = self._target(selector, text, timeout)
+        """押せるようになるまで待って押す。`times` は同じ場所の連打、`held` は押している間に起こすこと。"""
+        x, y = self.locate(selector, text, timeout)
         for _ in range(times):
-            self.page.click_at(x, y)
+            self.page.click_at(x, y, held)
 
     def tap(self, selector: str, text: str | None = None) -> None:
         """指で触れる。スマートフォンの幅にしているときに使う。"""
-        self.page.tap_at(*self._target(selector, text, 10))
+        self.page.tap_at(*self.locate(selector, text))
 
     def act(self, name: str, **options: Any) -> None:
         self.click(f'[data-act="{name}"]', **options)
@@ -292,6 +332,34 @@ class Screen:
         self.page.call("Page.addScriptToEvaluateOnNewDocument", source=_PLACES)
         self.page.evaluate(_PLACES)
 
+    def save_as(self, name: str) -> None:
+        """保存先を選ぶ画面で、候補の名前をこの名前に変えてから「保存」を押したことにする。"""
+        self.page.evaluate(f"window.saveAs = {json.dumps(name)}; null")
+
+    def save_until_closing(self, act: str = "save-file") -> None:
+        """保存を始め、書き終える直前で止める。`finish_writing` で続ける。"""
+        self.page.evaluate(_HOLD_CLOSE)
+        self.act(act)
+        self.page.wait("window.closing", message="書き終える直前まで進む")
+
+    def finish_writing(self) -> None:
+        self.page.evaluate("go()")
+
+    def freeze(self) -> None:
+        """定期通信の応答が届かないことにする。`thaw` か次の操作まで、画面は古い表示のまま残る。"""
+        self.page.evaluate(_FREEZE)
+        self.page.wait("window.frozen", message="定期通信が止まる")
+
+    def thaw(self) -> None:
+        self.page.evaluate("thaw()")
+
+    def stop_clock(self) -> None:
+        """画面の中の経過時間を止める。PCが混んでいても、「表示が変わった直後」を同じように再現できる。"""
+        self.page.evaluate("window.clock = performance.now(); performance.now = () => clock; null")
+
+    def pass_time(self, ms: int) -> None:
+        self.page.evaluate(f"window.clock += {ms}; null")
+
     # --- 準備（画面の部品を通さずに行う） -----------------------------------
 
     def ready(self, service: str) -> None:
@@ -313,6 +381,13 @@ class Screen:
             "import('/js/store.js').then(({ store: { server } }) =>"
             f" server.instance === '{state['instance']}' && server.sequence >= {state['sequence']})",
             message="画面が最新の状態を受け取る",
+        )
+
+    def settle(self) -> None:
+        """押した操作の応答を受け取り、その後の処理まで終えるのを待つ。"""
+        self.page.wait(
+            "import('/js/store.js').then(({ store }) => !store.ui.pending.size)",
+            message="操作の応答を受け取る",
         )
 
     def finish_jobs(self) -> None:
@@ -411,6 +486,14 @@ class Screen:
             for request in self.requests
             if request["url"] == f"{self.url}api/{command}" and "postData" in request
         ]
+
+    def expect_refusals(self, count: int) -> None:
+        """わざと起こした拒否の記録だけは、起きて当然なので除く。数が違えば、送りすぎか送り漏れがある。"""
+        self.page.evaluate("null")  # ここまでの記録を受け取る
+        kept = [e for e in self.page.events if "status of 409" not in json.dumps(e)]
+        refused = len(self.page.events) - len(kept)
+        assert refused == count, f"断られた操作は{refused}件（予定は{count}件）"
+        self.page.events[:] = kept
 
     @property
     def problems(self) -> list[str]:

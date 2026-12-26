@@ -3,7 +3,8 @@ import { Icon } from '../components/icons.js';
 import { Button, Card, Empty, Meter, Note } from '../components/ui.js';
 import { EvacuationBadge, SaveButton, transferOf } from '../components/results.js';
 import { FilePicker, PrivacyNote } from '../components/inputs.js';
-import { isPending, registerFiles, run, saveFiles } from '../actions.js';
+import { isPending, registerFiles, run, saveFiles, toast } from '../actions.js';
+import { forget, remember } from '../seen.js';
 import { isKnown, service, store, update } from '../store.js';
 import { UNKNOWN, bytes, dateTime, decimal } from '../lib/format.js';
 
@@ -167,10 +168,14 @@ function PersistentArea({ files }) {
 }
 
 function FileTable({ caption, files, selection, locked }) {
+  // 新しいファイルができると行がずれる。その直後に押すと、隣の行や、まだ見ていない行に当たる
+  const rows = files.map((file) => file.id).join(',');
+  const seen = remember(caption, rows);
+  const shifted = () => seen() !== rows;
   return div(
     { class: 'table-wrap' },
     table(
-      { class: 'files' },
+      { class: 'files', onunmount: () => forget(caption) },
       h('caption', { class: 'visually-hidden' }, caption),
       thead(
         null,
@@ -194,12 +199,12 @@ function FileTable({ caption, files, selection, locked }) {
           selection ? th({ scope: 'col' }, '操作') : null,
         ),
       ),
-      tbody(null, files.map((file) => h(FileRow, { key: file.id, file, selection, locked }))),
+      tbody(null, files.map((file) => h(FileRow, { key: file.id, file, selection, locked, shifted }))),
     ),
   );
 }
 
-function FileRow({ key, file, selection, locked }) {
+function FileRow({ key, file, selection, locked, shifted }) {
   const kind = `${KINDS[file.kind]}${file.service ? `・${service(file.service).name}` : ''}`;
   return tr(
     { key },
@@ -229,7 +234,7 @@ function FileRow({ key, file, selection, locked }) {
       ? td(
           { class: 'col-actions' },
           savable(file)
-            ? [h(SaveButton, { key: 'save', file }), h(NeededButton, { file, locked })]
+            ? [h(SaveButton, { key: 'save', file }), h(NeededButton, { file, locked, shifted })]
             : span({ class: 'file-size' }, '中身は送信していません'),
         )
       : null,
@@ -237,15 +242,29 @@ function FileRow({ key, file, selection, locked }) {
 }
 
 // 残さなくてよい成果物は、停止前の警告と自動停止の保留から外せる
-function NeededButton({ file, locked }) {
+function NeededButton({ file, locked, shifted }) {
   if (file.evacuation === 'saved') return null;
   const needed = file.evacuation !== 'not_needed';
+  const key = `needed:${file.id}`;
+  // 「保存不要」は、この行に出している版についての選択として送る。その後に更新されていれば、サーバーが断る
+  const target = { instance: store.server.instance, file: file.id };
+  const choice = needed ? { ...target, version: file.version, needed: false } : { ...target, needed: true };
+  const seen = remember(key, choice);
+  const press = () => {
+    if (needed && shifted()) {
+      toast('info', '一覧の行がずれた直後だったため、変更しませんでした。対象を確認して、もう一度「保存不要にする」を選んでください。');
+      return;
+    }
+    // 「未保存に戻す」は守る向きの操作なので、いまの表示のとおりに送る
+    run('files/evacuation', needed ? seen() : choice, { key });
+  };
   return h(
     Button,
     {
       variant: 'quiet',
-      disabled: locked || Boolean(transferOf(file)) || isPending(`needed:${file.id}`),
-      onclick: () => run('files/evacuation', { file: file.id, needed: !needed }, { key: `needed:${file.id}` }),
+      disabled: locked || Boolean(transferOf(file)) || isPending(key),
+      onclick: press,
+      onunmount: () => forget(key),
       'data-act': 'toggle-needed',
     },
     needed ? '保存不要にする' : '未保存に戻す',

@@ -599,12 +599,14 @@ class SimulatedBackend:
                 file.evacuation = Evacuation.UNCONFIRMED
         return same
 
-    def set_evacuation_needed(self, file_id: str, needed: bool) -> None:
+    def set_evacuation_needed(self, file_id: str, needed: bool, version: int | None) -> bool:
         if file_id not in self._files:
             raise NotFound(file_id)
-        self._files[file_id].evacuation = (
-            Evacuation.UNSAVED if needed else Evacuation.NOT_NEEDED
-        )
+        file = self._files[file_id]
+        if not needed and file.version != version:
+            return False
+        file.evacuation = Evacuation.UNSAVED if needed else Evacuation.NOT_NEEDED
+        return True
 
     def read_file(self, file_id: str) -> FileContent:
         f = self._files.get(file_id)

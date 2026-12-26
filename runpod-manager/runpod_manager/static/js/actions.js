@@ -49,7 +49,11 @@ export async function run(name, payload = {}, { quiet = false, key = name } = {}
     return result;
   } catch (error) {
     if (!(error instanceof ApiError)) throw error;
-    if (!quiet) report(error.message);
+    if (!quiet) {
+      // 初期化されていたら、次の更新で確認画面が閉じる。理由は、閉じても残るお知らせに出す
+      if (error.code === 'RESET') toast('error', error.message);
+      else report(error.message);
+    }
     // 画面が古かった場合に備えて、最新の状態を取り直す
     await refresh();
     return null;
@@ -96,10 +100,11 @@ export function recover(action) {
   return run('ai/recover', { action });
 }
 
-// 消えてもよいと確認したファイルを、版と一緒に送る。確認した後に中身が変わっていれば、サーバーが断る
-export async function confirmPodStop(files) {
+// 確認画面に出していたデモの番号と、消えてもよいと確認したファイルの版を送る。
+// 確認した後に中身が変わったり、デモが初期化されたりしていれば、サーバーが断る
+export async function confirmPodStop(instance, files) {
   const acknowledged = files.map(({ id, version }) => ({ id, version }));
-  if (await run('pod/stop', { acknowledged })) closeDialog();
+  if (await run('pod/stop', { instance, acknowledged })) closeDialog();
 }
 
 // --- 処理 -------------------------------------------------------------
@@ -182,8 +187,11 @@ function saveBlob(blob, name) {
 export async function saveFiles(ids) {
   const key = `save:${ids.join(',')}`;
   if (!ids.length || isPending(key) || isPending('choose-place')) return;
-  const names = store.server.files.filter((f) => ids.includes(f.id)).map((f) => f.name);
-  const name = names.length === 1 ? names[0] : bundleName();
+  // 保存先を選んでいる間に初期化されると、同じ番号が別のファイルを指す。押した時点のことを覚えておく
+  const { instance, files } = store.server;
+  const targets = files.filter((f) => ids.includes(f.id));
+  const name = targets.length === 1 ? targets[0].name : bundleName();
+  const saved = targets.some((f) => f.evacuation === 'saved');
   await during(key, async () => {
     const { handle, cancelled } = await during('choose-place', () => choosePlace(name));
     if (cancelled) {
@@ -191,27 +199,34 @@ export async function saveFiles(ids) {
       if (!store.ui.dialog) toast('info', '保存を取り消しました。');
       return;
     }
-    await exportTo(handle, name, ids);
+    await exportTo(handle, { name, instance, ids, saved });
   });
 }
 
 // 前と同じ場所を選ぶと、ブラウザーはその時点で前の控えを空にする
 const OLD_COPY = '前と同じ場所を選んだ場合、前に保存したファイルは残っていません。';
-const savedOne = (ids) => store.server.files.find((f) => ids.includes(f.id) && f.evacuation === 'saved');
 
-async function exportTo(handle, name, ids) {
-  const again = Boolean(savedOne(ids));
-  const started = await run('files/export', { files: ids }, { key: `export:${ids.join(',')}` });
+// いま「保存済み」のもの。初期化された後は、同じ番号が別のファイルを指すので数えない
+function savedOne(instance, ids) {
+  const { server } = store;
+  if (server.instance !== instance) return undefined;
+  return server.files.find((f) => ids.includes(f.id) && f.evacuation === 'saved');
+}
+
+async function exportTo(handle, { name, instance, ids, saved }) {
+  // 保存先を選んでいる間に、ほかの画面が保存を終えていることもある
+  const again = saved || Boolean(savedOne(instance, ids));
+  const started = await run('files/export', { instance, files: ids }, { key: `export:${ids.join(',')}` });
   if (!started) {
     if (handle) {
       await discardEmpty(handle);
-      distrustCopies(ids);
+      if (again || savedOne(instance, ids)) distrustCopies(instance, ids);
     }
     return;
   }
   const { transfer } = started.data;
   try {
-    await untilReady(transfer, started.state.instance);
+    await untilReady(transfer, instance);
     const blob = await download(`files/export?id=${encodeURIComponent(transfer)}&download`);
     if (handle) await writeTo(handle, blob);
     else saveBlob(blob, name);
@@ -222,27 +237,43 @@ async function exportTo(handle, name, ids) {
     if (store.server.transfers.some((t) => t.id === transfer)) {
       await run('files/failed', { transfer }, { quiet: true, key: `result:${transfer}` });
     }
-    const now = again ? `「未保存」に戻しました。${handle ? OLD_COPY : ''}` : 'ファイルは未保存のままです。';
-    report(error.code === 'RESET' ? error.message : `${error.message}${now}`);
+    const now = again ? '「未保存」に戻しました。' : 'ファイルは未保存のままです。';
+    const lost = again && handle ? OLD_COPY : '';
+    report(`${error.message}${error.code === 'RESET' ? '' : now}${lost}`);
     return;
   }
-  const result = handle ? 'files/saved' : 'files/unconfirmed';
-  if (!(await run(result, { transfer }, { quiet: true, key: `result:${transfer}` }))) {
+  const outcome = handle ? 'files/saved' : 'files/unconfirmed';
+  const result = await run(outcome, { transfer }, { quiet: true, key: `result:${transfer}` });
+  if (!result) {
     const done = handle ? '保存先への書き込みは終わりましたが' : 'ブラウザーのダウンロードには渡しましたが';
     report(`${done}、管理画面に記録できませんでした。「ファイル」の画面で、いまの状態を確かめてください。`);
+  } else if (handle) {
+    tellSaved(handle.name, ids, result);
   }
 }
 
+// 保存先で付けた名前は、サーバーへは送らず、ここから知らせる。フォルダーの場所は、ブラウザーが教えない
+function tellSaved(place, ids, { data: { updated }, state }) {
+  if (updated.length < ids.length) toast('success', `手元の「${place}」に保存しました。`);
+  if (!updated.length) return;
+  const names = state.files
+    .filter((f) => updated.includes(f.id))
+    .map((f) => (f.kind === 'conversation' ? '会話履歴' : f.name));
+  toast(
+    'info',
+    `${names.join('、')}は、保存している間に更新されました。手元の「${place}」に入っているのは更新前の内容です。`
+      + 'いまの内容は未保存なので、残す場合はもう一度保存してください。',
+  );
+}
+
 // 転送を始められれば、サーバーが前の「保存済み」を取り消す。始められなかったときは、
-// 操作できるようになり次第、ここから「未保存」に戻す
-async function distrustCopies(ids) {
-  const { instance } = store.server;
-  if (!savedOne(ids)) return;
-  report(`${OLD_COPY}「未保存」に戻すので、もう一度保存してください。`);
-  while (store.server.instance === instance && savedOne(ids)) {
-    const { id } = savedOne(ids);
+// 操作できるようになり次第、ここから「未保存」に戻す。初期化された後なら、戻すものはもうない
+async function distrustCopies(instance, ids) {
+  report(savedOne(instance, ids) ? `${OLD_COPY}「未保存」に戻すので、もう一度保存してください。` : OLD_COPY);
+  while (savedOne(instance, ids)) {
+    const { id } = savedOne(instance, ids);
     if (!store.server.pod.blocked_reason) {
-      await run('files/evacuation', { file: id, needed: true }, { quiet: true, key: `needed:${id}` });
+      await run('files/evacuation', { instance, file: id, needed: true }, { quiet: true, key: `needed:${id}` });
     }
     await sleep(500);
   }

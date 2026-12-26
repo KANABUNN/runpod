@@ -26,8 +26,8 @@ class Api:
         self.runtime = runtime
         self.appearance = appearance or Appearance()
         self.tools = DemoTools(runtime)
-        # サーバーが再起動したことを画面側で見分けるための番号
-        self._instance = secrets.token_hex(4)
+        # サーバーが再起動したことを見分けるための番号
+        self._started = secrets.token_hex(4)
         self._sequence = 0
         self._commands: dict[str, Callable[[Payload], Outcome]] = {
             "ai/start": self._ai_start,
@@ -67,6 +67,11 @@ class Api:
     @property
     def manager(self) -> Manager:
         return self.runtime.manager
+
+    @property
+    def instance(self) -> str:
+        """いまのデモの識別番号。サーバーを再起動したときと、デモを初期化したときに変わる。"""
+        return f"{self._started}-{self.runtime.epoch}"
 
     @property
     def command_names(self) -> frozenset[str]:
@@ -127,7 +132,7 @@ class Api:
         self._sequence += 1
         backend = self.runtime.backend
         return {
-            "instance": f"{self._instance}-{self.runtime.epoch}",
+            "instance": self.instance,
             "sequence": self._sequence,
             "appearance": self.appearance.view(),
             **snapshot(self.manager),
@@ -168,6 +173,23 @@ class Api:
                 "state": self._state(),
             }
 
+    def _same_instance(self, p: Payload) -> None:
+        """初期化や再起動の前に表示した画面で選んだことを、いまのデモに当てはめない。
+
+        ファイルの番号と版は1から振り直されるので、IDと版だけでは、前のデモのものと見分けられない。
+        """
+        if "instance" not in p:  # 前の版の画面は、この項目を送らない
+            raise InvalidInput(
+                "instance の指定がありません。前の版で開いたままの画面なら、"
+                "再読み込み（F5）してから、もう一度操作してください。"
+            )
+        if _text(p, "instance", 64) != self.instance:
+            raise CommandError(
+                "RESET",
+                "管理画面が最初の状態に戻ったため、この操作は行いませんでした。"
+                "いまの内容を確認して、必要ならもう一度操作してください。",
+            )
+
     def _ai_start(self, p: Payload) -> Outcome:
         _only(p, "service", "confirm_stop", "wait")
         confirm = p.get("confirm_stop")
@@ -202,7 +224,8 @@ class Api:
         return self.manager.cancel_job(_text(p, "job", 64))
 
     def _pod_stop(self, p: Payload) -> Outcome:
-        _only(p, "acknowledged")
+        _only(p, "instance", "acknowledged")
+        self._same_instance(p)
         return self.manager.stop_pod(_versions(p, "acknowledged"))
 
     def _pod_recheck(self, p: Payload) -> Outcome:
@@ -217,7 +240,8 @@ class Api:
         return self.manager.register_input(p)
 
     def _file_export(self, p: Payload) -> Outcome:
-        _only(p, "files")
+        _only(p, "instance", "files")
+        self._same_instance(p)
         return self.manager.begin_export(_ids(p, "files"))
 
     def _file_saved(self, p: Payload) -> Outcome:
@@ -236,8 +260,12 @@ class Api:
         return self.manager.finish_export(_text(p, "transfer", 64), result)
 
     def _file_evacuation(self, p: Payload) -> Outcome:
-        _only(p, "file", "needed")
-        return self.manager.set_evacuation_needed(_text(p, "file", 64), _flag(p, "needed"))
+        """「保存不要」にするときは、画面に表示していた版も必ず受け取る。"""
+        _only(p, "instance", "file", "version", "needed")
+        self._same_instance(p)
+        needed = _flag(p, "needed")
+        version = None if needed else _version(p, "version")
+        return self.manager.set_evacuation_needed(_text(p, "file", 64), needed, version)
 
     def _idle_extend(self, p: Payload) -> Outcome:
         _only(p)
@@ -347,6 +375,13 @@ def _flag(payload: Payload, key: str) -> bool:
 def _text(payload: Payload, key: str, limit: int) -> str:
     value = payload.get(key)
     if not isinstance(value, str) or not value or len(value) > limit:
+        raise InvalidInput(f"{key} の指定が正しくありません。")
+    return value
+
+
+def _version(payload: Payload, key: str) -> int:
+    value = payload.get(key)
+    if type(value) is not int:  # True と False も、数として扱わない
         raise InvalidInput(f"{key} の指定が正しくありません。")
     return value
 
