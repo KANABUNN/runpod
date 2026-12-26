@@ -16,6 +16,7 @@ import sys
 import tempfile
 import threading
 import time
+from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -311,9 +312,14 @@ class Page:
 
     # --- 読み取り -----------------------------------------------------
 
-    def evaluate(self, expression: str) -> Any:
+    def evaluate(self, expression: str, *, gesture: bool = False) -> Any:
+        """`gesture` は、利用者が操作した直後にしか使えない機能を呼ぶとき。"""
         result = self.call(
-            "Runtime.evaluate", expression=expression, returnByValue=True, awaitPromise=True
+            "Runtime.evaluate",
+            expression=expression,
+            returnByValue=True,
+            awaitPromise=True,
+            userGesture=gesture,
         )
         if "exceptionDetails" in result:
             raise PageError(json.dumps(result["exceptionDetails"], ensure_ascii=False)[:800])
@@ -348,11 +354,13 @@ class Page:
 
     # --- 操作 ---------------------------------------------------------
 
-    def click_at(self, x: float, y: float) -> None:
-        for kind in ("mousePressed", "mouseReleased"):
-            self.call(
-                "Input.dispatchMouseEvent", type=kind, x=x, y=y, button="left", clickCount=1
-            )
+    def click_at(self, x: float, y: float, held: Callable[[], None] | None = None) -> None:
+        """`held` は、ボタンを押してから離すまでの間に起こすこと。"""
+        mouse = {"x": x, "y": y, "button": "left", "clickCount": 1}
+        self.call("Input.dispatchMouseEvent", type="mousePressed", **mouse)
+        if held:
+            held()
+        self.call("Input.dispatchMouseEvent", type="mouseReleased", **mouse)
 
     def tap_at(self, x: float, y: float) -> None:
         """指で触れる。`viewport(..., mobile=True)` のときだけ使える。"""
@@ -406,13 +414,20 @@ class _Probe(BaseHTTPRequestHandler):
         pass
 
 
+class _ProbeServer(ThreadingHTTPServer):
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        # 確かめ終えてChromeを閉じると、つないだままの接続が切れる。異常ではないので、記録に混ぜない
+        if not isinstance(sys.exception(), ConnectionError):
+            super().handle_error(request, client_address)
+
+
 def environment_problem() -> str | None:
     """この環境で画面の試験ができない理由。できるなら None。
 
     管理画面とは関係のない小さなページだけを使う。ここで失敗すれば試験環境の問題、
     ここを通ってから失敗すれば、画面か試験の問題だと切り分けられる。
     """
-    with ThreadingHTTPServer(("127.0.0.1", 0), _Probe) as server:
+    with _ProbeServer(("127.0.0.1", 0), _Probe) as server:
         threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True).start()
         try:
             with Chrome() as chrome:

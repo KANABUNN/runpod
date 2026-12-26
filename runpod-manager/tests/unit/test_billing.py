@@ -50,7 +50,7 @@ class T05Billing(unittest.TestCase):
         self.assertEqual(demo.cost, "0.40")
         self.assertIs(demo.state["billing"]["active"], True)
 
-        demo.run("pod/stop", acknowledged=[])
+        demo.run("pod/stop", instance=demo.instance, acknowledged=[])
         demo.runtime.advance_operations(10)
         self.assertEqual(demo.state["pod"]["state"], "stopped")
         demo.run("demo/advance", seconds=10 * MINUTE)
@@ -70,7 +70,7 @@ class T05Billing(unittest.TestCase):
     def test_charge_continues_until_the_stop_is_confirmed(self) -> None:
         """停止を要求しただけでは加算を止めない"""
         demo = Demo()
-        demo.run("pod/stop", acknowledged=[])
+        demo.run("pod/stop", instance=demo.instance, acknowledged=[])
         self.assertEqual(demo.state["pod"]["state"], "stopping")
         self.assertIs(demo.state["billing"]["active"], True)
 

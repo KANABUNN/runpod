@@ -23,13 +23,31 @@ JOBS: dict[str, dict[str, Any]] = {
 }
 
 
-def acknowledged(state: dict[str, Any]) -> list[dict[str, Any]]:
-    """停止の確認画面が送るもの。いま未保存のファイルすべての、IDと版。"""
-    return [
-        {"id": f["id"], "version": f["version"]}
-        for f in state["files"]
-        if f["id"] in state["unsaved"]
-    ]
+# --- 画面が送る要求 -----------------------------------------------------
+# `seen` は、その画面が表示していた状態。古い画面から送る試験では、前に読み取った状態を渡す
+
+
+def stop_request(seen: dict[str, Any]) -> dict[str, Any]:
+    """停止の確認画面が送るもの。一覧に出ていた、未保存のファイルすべてのIDと版。"""
+    files = [f for f in seen["files"] if f["id"] in seen["unsaved"]]
+    return {
+        "instance": seen["instance"],
+        "acknowledged": [{"id": f["id"], "version": f["version"]} for f in files],
+    }
+
+
+def evacuation_request(seen: dict[str, Any], file_id: str, *, needed: bool) -> dict[str, Any]:
+    """「保存不要にする」（needed=False）か「未保存に戻す」が送るもの。"""
+    request = {"instance": seen["instance"], "file": file_id, "needed": needed}
+    if needed:
+        return request
+    [version] = [f["version"] for f in seen["files"] if f["id"] == file_id]
+    return {**request, "version": version}
+
+
+def export_request(seen: dict[str, Any], *files: str) -> dict[str, Any]:
+    """「手元に保存」が送るもの。"""
+    return {"instance": seen["instance"], "files": list(files)}
 
 
 class Demo:
@@ -69,9 +87,13 @@ class Demo:
         )
         return result["data"]["job"]
 
+    def export(self, *files: str) -> str:
+        """転送を始め、その番号を返す。"""
+        return self.run("files/export", **export_request(self.state, *files))["data"]["transfer"]
+
     def receive(self, *files: str) -> tuple[str, bytes]:
         """画面と同じように転送を始め、中身を受け取るところまで進める。"""
-        transfer = self.run("files/export", files=list(files))["data"]["transfer"]
+        transfer = self.export(*files)
         self.wait(2)
         return transfer, self.api.export(transfer).data
 
@@ -82,7 +104,7 @@ class Demo:
 
     def stop_pod(self) -> None:
         """いまの未保存の一覧を確認したうえで、停止する。"""
-        self.run("pod/stop", acknowledged=acknowledged(self.state))
+        self.run("pod/stop", **stop_request(self.state))
 
     def idle_rules(self, *, enabled: bool = True, idle: int = 15, notice: int = 2) -> None:
         self.run(
@@ -99,6 +121,10 @@ class Demo:
     @property
     def state(self) -> dict[str, Any]:
         return self.api.state()
+
+    @property
+    def instance(self) -> str:
+        return self.state["instance"]
 
     @property
     def cost(self) -> str:

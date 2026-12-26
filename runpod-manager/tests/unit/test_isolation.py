@@ -111,7 +111,7 @@ class PythonCode(unittest.TestCase):
                 demo.submit(service)
                 demo.wait(20)
                 demo.save(*demo.state["unsaved"])
-                demo.run("pod/stop", acknowledged=[])
+                demo.run("pod/stop", instance=demo.instance, acknowledged=[])
                 demo.wait(20)
                 self.assertEqual(demo.state["pod"]["state"], "stopped")
 

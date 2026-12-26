@@ -11,7 +11,22 @@ const REASONS = {
 };
 const REFUSED = '保存先に書き込めませんでした。ほかのソフトで開いていないか、書き込めるフォルダーかを確かめてください。';
 
-const extension = (name) => name.slice(name.lastIndexOf('.'));
+// ブラウザーは、渡した拡張子に、MIMEの種類から分かる拡張子を足して種類欄に並べる。
+// どの形式も application/octet-stream で渡すと、*.com、*.exe、*.bin まで並ぶ
+const MIME = {
+  '.md': 'text/markdown',
+  '.png': 'image/png',
+  '.wav': 'audio/wav',
+  '.musicxml': 'application/vnd.recordare.musicxml+xml',
+  '.zip': 'application/zip',
+};
+
+/** 種類欄に出すもの。知らない形式では何も渡さず、「すべてのファイル」だけにする。 */
+export function typesFor(name) {
+  const extension = name.slice(name.lastIndexOf('.'));
+  const mime = MIME[extension];
+  return mime ? [{ description: '成果物', accept: { [mime]: [extension] } }] : [];
+}
 
 /**
  * 保存先を選んでもらう。操作の直後でないとブラウザーが断るので、ボタンを押したら最初に呼ぶ。
@@ -23,7 +38,7 @@ export async function choosePlace(name) {
       id: 'results',
       startIn: 'downloads',
       suggestedName: name,
-      types: [{ description: '成果物', accept: { 'application/octet-stream': [extension(name)] } }],
+      types: typesFor(name),
     });
     return { handle };
   } catch (error) {

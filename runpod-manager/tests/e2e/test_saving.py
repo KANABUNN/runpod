@@ -11,12 +11,14 @@ import unittest
 import zipfile
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
+from runpod_manager.backend.simulated.content import MIME
 from tests.e2e.screen import BrowserTest, Screen
-from tests.support import acknowledged
+from tests.support import evacuation_request, export_request, stop_request
 
 # 保存先を選ぶ画面を開いたままにする。choose() を呼ぶと、選び終える
-_HOLD_PICKER = """
+HOLD_PICKER = """
 (() => {
   const real = window.showSaveFilePicker;
   const gate = new Promise((resolve) => { window.choose = resolve; });
@@ -26,19 +28,6 @@ _HOLD_PICKER = """
     const handle = await real(options);
     await gate;
     return handle;
-  };
-})()
-"""
-
-# 書き終える直前で止める。go() を呼ぶと、本物の処理へ進む
-_HOLD_CLOSE = """
-(() => {
-  window.closing = false;
-  const gate = new Promise((resolve) => { window.go = resolve; });
-  FileSystemWritableFileStream.prototype.close = async function () {
-    window.closing = true;
-    await gate;
-    return WritableStream.prototype.close.call(this);
   };
 })()
 """
@@ -85,7 +74,7 @@ NO_PICKER = {
 class SavingTest(BrowserTest):
     _requests = 0
 
-    def submit(self, service: str, seconds: int, **params: Any) -> None:
+    def submit(self, service: str, seconds: int, **params: Any) -> dict[str, Any]:
         """1件を実行し、終わるところまで進める。保存の受付の期限（30秒）は過ぎないようにする。"""
         type(self)._requests += 1
         self.server.post(
@@ -93,13 +82,27 @@ class SavingTest(BrowserTest):
         )
         state = self.server.post("demo/advance", seconds=seconds)["state"]
         self.assertEqual(state["queue"], {"running": 0, "waiting": 0})
-        self.screen.caught_up(state)
+        return state
 
     def talk(self, message: str) -> None:
-        self.submit("chat", 5, message=message, images=[])
+        self.screen.caught_up(self.talk_elsewhere(message))
+
+    def talk_elsewhere(self, message: str) -> dict[str, Any]:
+        """ほかの画面で会話が進んだことにする。この画面に届いたかどうかは問わない。"""
+        return self.submit("chat", 5, message=message, images=[])
 
     def picture(self) -> None:
-        self.submit("image", 16, mode="new", prompt="夕焼けの海", size="square")
+        self.screen.caught_up(
+            self.submit("image", 16, mode="new", prompt="夕焼けの海", size="square")
+        )
+
+    def deliver(self, file_id: str, result: str) -> None:
+        """画面を通さずに保存し、結果を知らせる。"""
+        request = export_request(self.screen.state, file_id)
+        transfer = self.server.post("files/export", **request)["data"]["transfer"]
+        self.server.post("demo/advance", seconds=2)
+        self.server.read(f"files/export?id={transfer}")
+        self.server.post(result, transfer=transfer)
 
     def file(self, kind: str) -> dict[str, Any]:
         [found] = [f for f in self.screen.state["files"] if f["kind"] == kind]
@@ -124,12 +127,6 @@ class PlaceTest(SavingTest):
         [saved] = self.screen.saved_files.items()
         return saved
 
-    def save_until_closing(self, act: str = "save-file") -> None:
-        """保存を始め、書き終える直前で止める。"""
-        self.screen.page.evaluate(_HOLD_CLOSE)
-        self.screen.act(act)
-        self.screen.page.wait("window.closing", message="書き終える直前まで進む")
-
 
 class SavedNormally(PlaceTest):
     def test_only_after_the_file_is_closed(self) -> None:
@@ -138,14 +135,14 @@ class SavedNormally(PlaceTest):
         screen.ready("chat")
         self.talk("最初の質問")
         screen.open("ai/chat")
-        self.save_until_closing()
+        screen.save_until_closing()
         time.sleep(1.5)  # この間に、画面は状態を何度か取り直す
         self.assertEqual(self.saved_file()[1], b"")
         self.assertEqual(self.file("conversation")["evacuation"], "unsaved")
         self.assertNotIn("手元に保存済み", screen.text(".chat-history"))
         self.assertEqual(screen.sent("files/saved"), [])
 
-        screen.page.evaluate("go()")
+        screen.finish_writing()
         screen.see("手元に保存済み", ".chat-history")
         self.assertEqual(
             self.saved_file(), (self.file("conversation")["name"], self.content("conversation"))
@@ -160,7 +157,7 @@ class SavedNormally(PlaceTest):
         self.picture()
         self.picture()
         screen.open("files")
-        page.evaluate(_HOLD_PICKER)
+        page.evaluate(HOLD_PICKER)
         screen.act("save-file", times=2)
         page.wait("asked === 1")
         screen.act("save-unsaved")
@@ -178,14 +175,14 @@ class SavedNormally(PlaceTest):
                     "id": "results",
                     "startIn": "downloads",
                     "suggestedName": name,
-                    "types": [
-                        {"description": "成果物", "accept": {"application/octet-stream": [".png"]}}
-                    ],
+                    "types": [{"description": "成果物", "accept": {"image/png": [".png"]}}],
                 }
             ],
         )
         self.assertEqual(self.saved_file(), (name, self.server.read(f"files/content?id={saved['id']}")))
-        self.assertEqual(screen.sent("files/export"), [{"files": [saved["id"]]}])
+        self.assertEqual(
+            screen.sent("files/export"), [export_request(screen.state, saved["id"])]
+        )
 
 
 class SavedDuringUpdate(PlaceTest):
@@ -196,9 +193,9 @@ class SavedDuringUpdate(PlaceTest):
         self.talk("最初の質問")
         before = self.content("conversation")
         screen.open("ai/chat")
-        self.save_until_closing()
+        screen.save_until_closing()
         self.talk("次の質問")
-        screen.page.evaluate("go()")
+        screen.finish_writing()
         screen.see("保存している間に更新されました", ".toasts")
         screen.see("未保存", ".chat-history")
         self.assertNotIn("手元に保存済み", screen.text(".chat-history"))
@@ -235,14 +232,22 @@ class SavedDuringUpdate(PlaceTest):
         before = self.content("conversation")
         screen.open("files")
         self.assertEqual(screen.texts(".files .badge")[:2], ["未保存", "未保存"])
-        self.save_until_closing("save-unsaved")
+        screen.save_until_closing("save-unsaved")
         self.talk("次の質問")
-        screen.page.evaluate("go()")
+        screen.finish_writing()
         screen.see("手元に保存済み", ".files")
         self.assertEqual(self.file("output")["evacuation"], "saved")
         self.assertEqual(self.file("conversation")["evacuation"], "unsaved")
         self.assertIn("未保存をすべて保存（1件）", screen.text(".toolbar"))
-        with zipfile.ZipFile(io.BytesIO(self.saved_file()[1])) as archive:
+        place, data = self.saved_file()
+        # 入っている中でいまも変わっていないものと、更新前のものとを、分けて知らせる
+        screen.see(f"手元の「{place}」に保存しました。", ".toasts")
+        screen.see(
+            "会話履歴は、保存している間に更新されました。"
+            f"手元の「{place}」に入っているのは更新前の内容です。",
+            ".toasts",
+        )
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
             kept = {name: archive.read(name) for name in archive.namelist()}
         self.assertEqual(
             kept,
@@ -251,6 +256,58 @@ class SavedDuringUpdate(PlaceTest):
                 self.file("conversation")["name"]: before,
             },
         )
+
+
+class SavedUnderAnotherName(PlaceTest):
+    """保存先を選ぶ画面で、候補の名前を変えて保存した場合。"""
+
+    NAME = "履歴確認.md"
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.screen.ready("chat")
+        self.talk("最初の質問")
+        self.screen.open("ai/chat")
+        self.screen.save_as(self.NAME)
+
+    def test_notice_shows_the_chosen_name(self) -> None:
+        """保存14：名前を変えて保存したら、その名前を案内する。付けた名前はサーバーへ送らず、ログには元の名前を残す"""
+        screen = self.screen
+        screen.act("save-file")
+        screen.see(f"手元の「{self.NAME}」に保存しました。", ".toasts")
+        screen.see("手元に保存済み", ".chat-history")
+        original = self.file("conversation")["name"]
+        self.assertNotEqual(original, self.NAME)
+        self.assertEqual(self.saved_file(), (self.NAME, self.content("conversation")))
+        self.assertNotIn(original, screen.text(".toasts"))
+        sent = [f"{unquote(r['url'])} {r.get('postData', '')}" for r in screen.requests]
+        self.assertTrue(any("files/saved" in text for text in sent))
+        self.assertEqual([text for text in sent if "履歴確認" in text], [])
+        [entry] = [e for e in screen.logs if e["operation"] == "手元に保存"]
+        self.assertIn(f"{original} を手元に保存しました。", entry["message"])
+        self.assertIn("名前を変えて保存した場合も、ここには元の名前を記録します", entry["message"])
+        # 同じファイルに上書きしたときも、同じ名前を案内する
+        screen.click(".toasts button")
+        screen.gone(".toasts .toast")
+        self.talk("次の質問")
+        screen.see("未保存", ".chat-history")
+        screen.act("save-file")
+        screen.see(f"手元の「{self.NAME}」に保存しました。", ".toasts")
+        self.assertEqual(self.saved_file(), (self.NAME, self.content("conversation")))
+
+    def test_older_copy_is_pointed_out_by_name(self) -> None:
+        """保存14：書いている間に会話が増えたら、どのファイルが更新前の内容なのかを、付けた名前で知らせる"""
+        screen = self.screen
+        before = self.content("conversation")
+        screen.save_until_closing()
+        self.talk("次の質問")
+        screen.finish_writing()
+        screen.see(
+            f"手元の「{self.NAME}」に入っているのは更新前の内容です。いまの内容は未保存なので", ".toasts"
+        )
+        self.assertNotIn("に保存しました", screen.text(".toasts"))
+        self.assertEqual(self.saved_file(), (self.NAME, before))
+        self.assertEqual(self.holds(), ["unsaved"])
 
 
 class NotWritten(PlaceTest):
@@ -306,7 +363,7 @@ class NotWritten(PlaceTest):
         screen.open("ai/image")
         screen.act("save-file")
         screen.see("手元に保存済み", ".results")
-        page.evaluate(_HOLD_PICKER)
+        page.evaluate(HOLD_PICKER)
         screen.button("もう一度保存")
         page.wait("asked === 1")
         self.server.post("demo/disconnect")
@@ -317,8 +374,7 @@ class NotWritten(PlaceTest):
         self.server.post("monitor/reconnect")
         screen.see("未保存", ".results .badge")
         self.assertEqual(self.holds(), ["unsaved"])
-        # わざと起こした拒否の記録だけは、起きて当然なので除く
-        page.events[:] = [e for e in page.events if "status of 409" not in json.dumps(e)]
+        screen.expect_refusals(1)
 
     def test_cut_off_while_receiving(self) -> None:
         """保存10：受け取れなかったり、途中で切れたりしたら、書き込まずに未保存のまま残す"""
@@ -374,7 +430,7 @@ class TabClosed(PlaceTest):
         first.ready("image")
         self.picture()
         first.open("ai/image")
-        self.save_until_closing()
+        first.save_until_closing()
         self.assertEqual(first.problems, [])
         first.page.close()
 
@@ -399,11 +455,12 @@ class Cancelled(SavingTest):
         self.picture()
         screen.open("files")
         picture = self.file("output")["id"]
+        give_up = evacuation_request(screen.state, picture, needed=False)
         for state, prepare in (
             ("unsaved", lambda: None),
             ("unconfirmed", lambda: self.deliver(picture, "files/unconfirmed")),
             ("saved", lambda: self.deliver(picture, "files/saved")),
-            ("not_needed", lambda: self.server.post("files/evacuation", file=picture, needed=False)),
+            ("not_needed", lambda: self.server.post("files/evacuation", **give_up)),
         ):
             with self.subTest(state=state):
                 prepare()
@@ -416,12 +473,23 @@ class Cancelled(SavingTest):
                 screen.gone(".toasts .toast")
         self.assertEqual(screen.sent("files/export"), [])
 
-    def deliver(self, file_id: str, result: str) -> None:
-        """画面を通さずに保存し、結果を知らせる。"""
-        transfer = self.server.post("files/export", files=[file_id])["data"]["transfer"]
-        self.server.post("demo/advance", seconds=2)
-        self.server.read(f"files/export?id={transfer}")
-        self.server.post(result, transfer=transfer)
+    def test_types_for_each_format(self) -> None:
+        """保存14：種類欄には、その形式だけを渡す。本物の選ぶ画面が、5つの形式と、知らない形式の指定を受け付ける"""
+        page = self.screen.page
+        self.assertEqual(len(MIME), 5)
+        for extension, mime in MIME.items():
+            with self.subTest(extension=extension):
+                name = json.dumps(f"成果物{extension}")
+                types = page.evaluate(f"import('/js/saving.js').then((m) => m.typesFor({name}))")
+                accept = {mime.split(";")[0]: [extension]}
+                self.assertEqual(types, [{"description": "成果物", "accept": accept}])
+        self.assertNotIn("application/octet-stream", MIME.values())
+        for extension in (*MIME, ".xyz"):
+            with self.subTest(extension=extension):
+                # 指定に誤りがあれば、取り消しではなく「選べない」扱い（handle が null）になる
+                name = json.dumps(f"成果物{extension}")
+                chosen = f"import('/js/saving.js').then((m) => m.choosePlace({name}))"
+                self.assertEqual(page.evaluate(chosen, gesture=True), {"cancelled": True})
 
     def test_cancelled_in_the_stop_dialog(self) -> None:
         """保存03：停止の確認画面で保存を取り消しても、確認画面は残り、確認するまで停止できない"""
@@ -555,7 +623,7 @@ class StopAfterUpdate(PlaceTest):
         screen, page = self.screen, self.screen.page
         screen.ready("chat")
         self.talk("最初の質問")
-        seen = acknowledged(screen.state)
+        seen = stop_request(screen.state)
         screen.open()
         screen.act("stop-pod")
         check, stop = 'dialog input[type="checkbox"]', '[data-act="confirm-stop"]'
@@ -563,19 +631,23 @@ class StopAfterUpdate(PlaceTest):
         page.wait(f"!document.querySelector('{stop}').disabled")
 
         self.talk("次の質問")
-        self.assertEqual([f["id"] for f in seen], screen.state["unsaved"])
+        [history] = screen.state["unsaved"]
+        self.assertEqual(seen["acknowledged"], [{"id": history, "version": 1}])
         screen.see("確認した後に、未保存の成果物が変わりました。", "dialog")
         self.assertFalse(page.evaluate(f"document.querySelector('{check}').checked"))
         self.assertTrue(page.evaluate(f"document.querySelector('{stop}').disabled"))
         # 画面の更新が間に合わず、古い確認が届いた場合も、サーバーが断る
         with self.assertRaisesRegex(AssertionError, "UNSAVED_CHANGED"):
-            self.server.post("pod/stop", acknowledged=seen)
+            self.server.post("pod/stop", **seen)
         self.assertEqual(screen.state["pod"]["state"], "running")
 
+        time.sleep(1.1)  # 変わってすぐに入れたチェックは、変わる前の一覧への確認とみなされる
         screen.click(check)
         screen.act("confirm-stop")
         screen.see("Podは停止済みです")
-        self.assertEqual(screen.sent("pod/stop"), [{"acknowledged": [{"id": seen[0]["id"], "version": 2}]}])
+        self.assertEqual(
+            screen.sent("pod/stop"), [{**seen, "acknowledged": [{"id": history, "version": 2}]}]
+        )
 
     def test_save_in_the_dialog_then_stop(self) -> None:
         """保存08：停止の確認画面から保存すると、書き終えてから一覧が空になり、そのまま停止できる"""
@@ -585,10 +657,10 @@ class StopAfterUpdate(PlaceTest):
         data = self.content("conversation")
         screen.open()
         screen.act("stop-pod")
-        self.save_until_closing("save-all")
+        screen.save_until_closing("save-all")
         self.assertIn("ファイルの転送中です", screen.text("dialog"))
         self.assertTrue(page.evaluate("document.querySelector('[data-act=\"confirm-stop\"]').disabled"))
-        page.evaluate("go()")
+        screen.finish_writing()
         screen.see("未保存の成果物 ありません。", "dialog")
         self.assertEqual(self.saved_file()[1], data)
         screen.act("confirm-stop")

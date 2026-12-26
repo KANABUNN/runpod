@@ -357,16 +357,17 @@ def saving(camera: Camera, _: Path) -> None:
     change_after_confirming(camera)
     camera.shoot("50-stop-dialog-changed")
 
-    # 2件をまとめて保存している間に、会話だけが増える
+    # 名前を変えて2件をまとめて保存している間に、会話だけが増える
     camera.button("戻る")
     camera.go("ファイル")
-    files = camera.state["unsaved"]
-    transfer = camera.server.post("files/export", files=files)["data"]["transfer"]
-    camera.server.post("demo/advance", seconds=2)
-    camera.server.read(f"files/export?id={transfer}")
+    camera.choose_places()
+    camera.save_as("写真の整理.zip")
+    camera.click('[aria-label="保存できるものをすべて選ぶ"]')
+    camera.save_until_closing("save-selected")
     talk(camera, "ありがとうございます。")
-    camera.server.post("files/saved", transfer=transfer)
+    camera.finish_writing()
     camera.see("保存している間に更新されました", ".toasts")
+    camera.settle()
     camera.shoot("51-updated-while-saving", whole=True)
 
 
@@ -376,10 +377,40 @@ def phone_saving(camera: Camera, _: Path) -> None:
     camera.shoot("52-phone-stop-dialog-changed")
 
 
+# --- 古い画面からの操作：更新や初期化に気付く前に押したとき --------------------------
+
+
+def old_screens(camera: Camera, _: Path) -> None:
+    camera.start("chat")
+    talk(camera, "写真の整理の仕方を教えてください。")
+    camera.open("files")
+    camera.freeze()
+    params = {"message": "枚数が多いときの分け方も教えてください。", "images": []}
+    camera.server.post("jobs/submit", service="chat", params=params, request_id="elsewhere")
+    camera.server.post("demo/advance", seconds=5)
+    camera.act("toggle-needed")
+    camera.settle()
+    camera.expect_refusals(1)
+    camera.shoot("53-refused-not-needed", whole=True)
+
+    # 停止の確認画面を開いたまま、別の画面でデモが初期化される
+    camera.thaw()
+    camera.quiet()
+    camera.go("ホーム")
+    camera.act("stop-pod")
+    camera.click('dialog input[type="checkbox"]')
+    camera.freeze()
+    camera.server.post("demo/prepare", preset="unsaved")
+    camera.act("confirm-stop")
+    camera.settle()
+    camera.expect_refusals(1)
+    camera.shoot("54-refused-after-reset")
+
+
 SCENES = (
     switching, failures, stopping, working, phone,
     words, pictures, sounds, changes, dark, phone_detail,
-    left_out, phone_left_out, saving, phone_saving,
+    left_out, phone_left_out, saving, phone_saving, old_screens,
 )  # fmt: skip
 
 

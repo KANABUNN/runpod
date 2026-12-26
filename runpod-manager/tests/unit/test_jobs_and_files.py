@@ -114,7 +114,7 @@ class Files(unittest.TestCase):
     def test_saved_only_after_the_browser_received_it(self) -> None:
         """転送を始めただけでは「保存済み」にしない"""
         demo = self.demo
-        transfer = demo.run("files/export", files=self.outputs[:1])["data"]["transfer"]
+        transfer = demo.export(self.outputs[0])
         self.assertEqual(demo.refused("files/saved", transfer=transfer).code, "NOT_READY")
         demo.wait(2)
         self.assertEqual(demo.state["unsaved"], self.outputs)
@@ -126,7 +126,7 @@ class Files(unittest.TestCase):
     def test_unreceived_transfer_expires_as_unsaved(self) -> None:
         """画面が受け取りに来なかった転送は取り下げ、ファイルは未保存のまま残す"""
         demo = self.demo
-        demo.run("files/export", files=self.outputs)
+        demo.export(*self.outputs)
         demo.wait(60)
         self.assertEqual(demo.state["transfers"], [])
         self.assertEqual(demo.state["unsaved"], self.outputs)
@@ -134,7 +134,7 @@ class Files(unittest.TestCase):
     def test_several_files_are_zipped_with_japanese_names(self) -> None:
         """複数選ぶと1つのZIPになり、日本語のファイル名を保つ"""
         demo = self.demo
-        transfer = demo.run("files/export", files=self.outputs)["data"]["transfer"]
+        transfer = demo.export(*self.outputs)
         demo.wait(2)
         content = demo.api.export(transfer)
         self.assertTrue(content.name.endswith(".zip"))
@@ -148,10 +148,14 @@ class Files(unittest.TestCase):
         """永続領域の項目、選んだ元ファイル、存在しないIDは持ち出しの対象にしない"""
         demo = self.demo
         source = demo.run("files/register", name="元の写真.jpg", size=10)["data"]["file"]
-        for file_id in ("model-chat", source):
-            self.assertEqual(demo.refused("files/export", files=[file_id]).code, "NOT_EXPORTABLE")
-        self.assertEqual(demo.refused("files/export", files=["../secret"]).code, "NOT_FOUND")
-        self.assertEqual(demo.refused("files/export", files=[]).code, "NOTHING_SELECTED")
+        for files, code in (
+            (["model-chat"], "NOT_EXPORTABLE"),
+            ([source], "NOT_EXPORTABLE"),
+            (["../secret"], "NOT_FOUND"),
+            ([], "NOTHING_SELECTED"),
+        ):
+            error = demo.refused("files/export", instance=demo.instance, files=files)
+            self.assertEqual(error.code, code)
 
     def test_chosen_file_is_listed_without_its_content(self) -> None:
         """T07：日本語のファイル名を選べる。受け取るのは名前とサイズだけ"""

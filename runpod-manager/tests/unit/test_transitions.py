@@ -6,7 +6,7 @@ from typing import Any
 
 from runpod_manager.backend.base import MonitorUnavailable
 from runpod_manager.core.failures import start_crashed
-from tests.support import JOBS, START, Demo, acknowledged
+from tests.support import JOBS, START, Demo, stop_request
 
 SERVICES = ("chat", "tts", "image", "music", "score")
 
@@ -310,7 +310,7 @@ class T04Failures(unittest.TestCase):
         for name, payload in (
             ("ai/start", {"service": "image", "confirm_stop": "chat"}),
             ("ai/end", {"service": "chat"}),
-            ("pod/stop", {"acknowledged": []}),
+            ("pod/stop", {"instance": demo.instance, "acknowledged": []}),
             ("jobs/submit", {"service": "chat", "params": JOBS["chat"], "request_id": "x"}),
         ):
             self.assertIn("再接続", demo.refused(name, **payload).message)
@@ -437,13 +437,14 @@ class PodStop(unittest.TestCase):
         demo.start("image")
         demo.submit("image")
         demo.wait(20)
-        self.assertEqual(demo.refused("pod/stop", acknowledged=[]).code, "UNSAVED_CHANGED")
-        seen = acknowledged(demo.state)
-        self.assertEqual(len(seen), 1)
+        nothing = {"instance": demo.instance, "acknowledged": []}
+        self.assertEqual(demo.refused("pod/stop", **nothing).code, "UNSAVED_CHANGED")
+        seen = stop_request(demo.state)
+        self.assertEqual(len(seen["acknowledged"]), 1)
         # 確認した後に成果物が増えた場合
         demo.submit("image")
         demo.wait(20)
-        self.assertEqual(demo.refused("pod/stop", acknowledged=seen).code, "UNSAVED_CHANGED")
+        self.assertEqual(demo.refused("pod/stop", **seen).code, "UNSAVED_CHANGED")
         self.assertEqual(demo.state["pod"]["state"], "running")
         demo.stop_pod()
         demo.wait(20)
@@ -454,12 +455,12 @@ class PodStop(unittest.TestCase):
         demo = Demo()
         demo.run("demo/prepare", preset="unsaved")
         demo.run("demo/hold", target="transfers", held=True)
-        demo.run("files/export", files=demo.state["unsaved"])
+        demo.export(*demo.state["unsaved"])
         demo.wait(60)
-        self.assertIn("転送中", demo.refused("pod/stop", acknowledged=[]).message)
+        self.assertIn("転送中", demo.refused("pod/stop", **stop_request(demo.state)).message)
         demo.run("demo/prepare", preset="image_busy")
         demo.submit("image")
-        message = demo.refused("pod/stop", acknowledged=[]).message
+        message = demo.refused("pod/stop", **stop_request(demo.state)).message
         self.assertIn("処理中の作業が1件", message)
         self.assertIn("待ち行列に1件", message)
 
@@ -480,7 +481,7 @@ class PodStop(unittest.TestCase):
         """停止を確認できなければ「停止済み」にせず、推定料金も止めない"""
         demo = Demo()
         demo.run("demo/fault", fault="pod_stop", armed=True)
-        demo.run("pod/stop", acknowledged=[])
+        demo.run("pod/stop", instance=demo.instance, acknowledged=[])
         demo.wait(30)
         self.assertEqual(demo.state["pod"]["state"], "unknown")
         self.assertIsNone(demo.state["billing"]["active"])
@@ -490,7 +491,7 @@ class PodStop(unittest.TestCase):
 
         demo.run("pod/recheck")
         self.assertEqual(demo.state["pod"]["state"], "running")
-        demo.run("pod/stop", acknowledged=[])
+        demo.run("pod/stop", instance=demo.instance, acknowledged=[])
         demo.wait(10)
         self.assertEqual(demo.state["pod"]["state"], "stopped")
 
@@ -500,7 +501,7 @@ class PodStop(unittest.TestCase):
             with self.subTest(arrives=arrives):
                 demo = Demo()
                 T04Failures.cut(self, demo, "request_pod_stop", arrives=arrives)
-                demo.run("pod/stop", acknowledged=[])
+                demo.run("pod/stop", instance=demo.instance, acknowledged=[])
                 self.assertEqual(demo.state["pod"]["state"], "unknown")
                 self.assertIsNone(demo.state["billing"]["active"])
                 before = demo.state["billing"]["seconds"]
@@ -513,7 +514,7 @@ class PodStop(unittest.TestCase):
                     self.assertEqual(demo.state["pod"]["state"], "unknown")
                     demo.run("pod/recheck")
                     self.assertEqual(demo.state["pod"]["state"], "running")
-                    demo.run("pod/stop", acknowledged=[])
+                    demo.run("pod/stop", instance=demo.instance, acknowledged=[])
                     demo.wait(20)
                 self.assertEqual(demo.state["pod"]["state"], "stopped")
                 self.assertEqual(demo.state["failures"], [])

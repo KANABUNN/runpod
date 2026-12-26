@@ -625,13 +625,15 @@ class Manager:
                 "別のフォルダーを選んでください。",
             )
             return Outcome("accepted", "未保存のまま残しました。")
-        if same and result is SaveResult.WRITTEN:
+        # 書き終えたことのお知らせは、保存先で付けた名前を知っている画面が出す
+        written = result is SaveResult.WRITTEN
+        if same and written:
             self.journal.add(
                 "ファイル",
                 "手元に保存",
                 LogResult.SUCCESS,
-                f"{self._names(same)} を手元に保存しました。",
-                notify=True,
+                f"{self._names(same)} を手元に保存しました。"
+                "名前を変えて保存した場合も、ここには元の名前を記録します。",
             )
         elif same:
             self.journal.add(
@@ -652,15 +654,28 @@ class Manager:
                 LogResult.INFO,
                 f"{self._names(updated)} は、保存している間に更新されました。手元へ渡したのは更新前の"
                 "内容です。いまの内容は未保存なので、残す場合はもう一度保存してください。",
-                notify=True,
+                notify=not written,
             )
-        return Outcome("accepted", "保存の結果を反映しました。")
+        return Outcome("accepted", "保存の結果を反映しました。", {"updated": updated})
 
-    def set_evacuation_needed(self, file_id: str, needed: bool) -> Outcome:
+    def set_evacuation_needed(
+        self, file_id: str, needed: bool, version: int | None = None
+    ) -> Outcome:
+        """「保存不要」にする、または「未保存」に戻す。
+
+        「保存不要」は、利用者が見た版についての選択。その後に更新されていれば、何も変えずに断る。
+        「未保存」に戻すのは守る向きの操作なので、版は問わない。
+        """
         self._refuse(self.blocked_reason())
         target = self._temp_output(file_id)
+        if not self.backend.set_evacuation_needed(file_id, needed, version):
+            subject = "会話履歴" if target.kind == "conversation" else f"「{target.name}」"
+            raise CommandError(
+                "FILE_CHANGED",
+                f"{subject}が更新されました。内容を確認して、"
+                "必要ならもう一度「保存不要にする」を選んでください。",
+            )
         self._touch()
-        self.backend.set_evacuation_needed(file_id, needed)
         self.journal.add(
             "ファイル",
             "保存要否の変更",
