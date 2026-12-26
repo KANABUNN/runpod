@@ -6,8 +6,9 @@
 # 本体（restore.pyz）には Python 3.12 以上が必要なため、次の順に探す。
 #   1. コンテナーに入っているPython
 #   2. 一時領域に復元済みのPython（版を作り直すことがある start と check では使わない）
-#   3. 復元用の一式に入っているPython。作業用の場所に展開し、終わったら消す
-# 永続領域には何も書き込まない。実行権限を付けられない場所でも動くよう、sh に渡して使う。
+#   3. 復元用の一式に入っているPython。作業用の場所（mktemp が作る、ふつうは /tmp の中）に展開し、終わったら消す
+# 3 は、点検だけの check でも同じ。書き込むのは作業用の場所だけで、永続領域と一時領域には書き込まない。
+# 実行権限を付けられない場所でも動くよう、sh に渡して使う。
 
 # 使い方： stopped 工程 原因 次の操作
 stopped() {
@@ -102,7 +103,6 @@ main() {
     python=$(find_python "$@")
     if [ -z "$python" ]; then
         archive=python-linux-x86_64.tar.gz
-        echo 'Python 3.12 以上が見つからないため、復元用の一式に入っているPythonを使います。'
         if ! work=$(mktemp -d); then
             stopped '復元に使うPythonの用意' '作業用のフォルダーを作れません。' '空き容量を確かめて、もう一度実行してください。'
             return
@@ -110,6 +110,8 @@ main() {
         # Ctrl+C などで止まっても、展開したものを残さない。場所が分からなければ、何も消さずに止まる
         trap 'rm -rf -- "${work:?}"' EXIT
         trap 'exit 130' HUP INT TERM
+        printf '%s、作業用の場所（%s）に展開して使います。終わったら消します。\n' \
+            'Python 3.12 以上が見つからないため、復元用の一式に入っているPythonを' "$work"
         if ! cp -- "$releases/$release/$archive" "$work/" || ! intact "$release" "$archive" "$work"; then
             stopped '復元に使うPythonの用意' "$releases/$release/$archive がないか、壊れています。" \
                 '数分待ってから、もう一度実行してください。変わらない場合は、手元のPCで復元用の一式を準備し直してください。'

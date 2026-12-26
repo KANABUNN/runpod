@@ -127,8 +127,8 @@ class Session:
     # --- 操作 ---------------------------------------------------------
 
     def _check(self) -> int:
-        """点検だけをする。どこにも書き込まない。"""
-        self._report.heading("復元できるかを点検します（何も書き込みません）")
+        """点検だけをする。永続領域と一時領域には書き込まない。"""
+        self._report.heading("復元できるかを点検します（永続領域と一時領域には、何も書き込みません）")
         self._preflight(deep=True)
         self._ports()
         print("\n復元できます。")
@@ -208,6 +208,7 @@ class Session:
             print(f"\nJupyterLabの設定（{count}件）を、控え {number} として永続領域に保存しました。")
         else:
             print("\n前の控えから変わっていないため、保存していません。")
+        print("控えるのは設定だけです。作業フォルダーのノートやテキストは、「ダウンロード」で手元に保存してください。")
         return 0
 
     # --- 共通の部分 ----------------------------------------------------
@@ -245,7 +246,7 @@ class Session:
         self._report.heading(f"起動（版 {version.name}）")
         japanese.make_notebooks(self._area)
         assert self._kit
-        # 配色の選択は、停止しても残るように永続領域へ置く
+        # 配色の選択は、Podを停止しても残るように永続領域へ置く
         self._services.bring_up(version, ports, self._kit.settings / "manager", self._started)
         self._area.set_current(version.name, str(self._kit.root))
         self._area.tidy()
@@ -263,7 +264,7 @@ class Session:
         else:
             print("  url     JupyterLabを開くアドレスを表示する")
         print("  status  状態を見る")
-        print("  stop    終了する")
+        print("  stop    終了する。作業フォルダーのファイルは残る")
 
     def _state(self, service: Service) -> str:
         running = service.running
@@ -346,13 +347,13 @@ def _quote(value: str) -> str:
 
 
 _COMMANDS = {
-    "check": "復元できるかを点検する。何も書き込まない",
+    "check": "復元できるかを点検する。永続領域と一時領域には、何も書き込まない",
     "start": "点検し、足りないものだけを復元して、管理画面とJupyterLabを起動する",
-    "switch": "復元済みの別の版に切り替える（例：switch 0001-0.3.0）",
+    "switch": "復元済みの別の版に切り替える（例：switch 0001-0.3.1）",
     "status": "起動の状態と、復元済みの版を表示する",
     "url": "JupyterLabを開くための、合言葉の付いたアドレスを表示する",
-    "stop": "管理画面とJupyterLabを終了する",
-    "save-settings": "JupyterLabの設定を、永続領域に控える",
+    "stop": "管理画面とJupyterLabを終了する。作業フォルダーのファイルは残る",
+    "save-settings": "JupyterLabの設定だけを、永続領域に控える。ノートやテキストは控えない",
 }
 # 永続領域がなければできない操作
 NEEDS_KIT = ("check", "start", "save-settings")

@@ -15,14 +15,14 @@ from .stage import DEFAULT_FOLDER, PORTS, STAGE, Stage
 
 _OWN = {
     "prepare": "復元用の一式と、ダミーのモデルを用意する。初回は約80MBを取得する",
-    "check": "復元できるかを点検する。何も書き込まない",
+    "check": "復元できるかを点検する。永続領域と一時領域には、何も書き込まない",
     "start": "足りないものだけを復元して、管理画面とJupyterLabを起動する",
     "open": "管理画面とJupyterLabを、Chromeで開く",
     "status": "起動の状態と、復元済みの版を表示する",
-    "stop": "管理画面とJupyterLabを終了する",
-    "switch": "復元済みの別の版に切り替える（例：switch 0001-0.3.0）",
-    "save-settings": "JupyterLabの設定を、永続領域に控える",
-    "reset": "一時領域だけを空にする。Podを停止して作り直した状態になる",
+    "stop": "管理画面とJupyterLabを終了する。作業フォルダーのファイルは残る",
+    "switch": "復元済みの別の版に切り替える（例：switch 0001-0.3.1）",
+    "save-settings": "JupyterLabの設定だけを、永続領域に控える。ノートやテキストは控えない",
+    "reset": "一時領域だけを空にする。Podを停止したときと同じく、作業フォルダーのファイルも消える",
 }
 
 
@@ -75,8 +75,8 @@ def main(arguments: Sequence[str]) -> int:
         return 130
     except Exception as error:
         problem = described(error, STAGE)
-        effects = ["予行演習のフォルダーと、取得したファイルの置き場所のほかには、何も書き込んでいません。"]
-        explain(problem, effects, [fit(line, stage.called_as, rehearsal=True) for line in problem.next])
+        effect = problem.effect or "予行演習のフォルダーと、取得したファイルの置き場所のほかには、何も書き込んでいません。"
+        explain(problem, [effect], [fit(line, stage.called_as, rehearsal=True) for line in problem.next])
         return 1
 
 

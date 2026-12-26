@@ -1,7 +1,7 @@
 """Podにいちばん近い形の通し試験。
 
 Pythonが入っていないコンテナーに、一式のフォルダーを /workspace として接続し、/opt/ai へ復元する。
-コンテナーを消して作り直すことで、停止すると一時ディスクが空になる動きを再現する。
+コンテナーを消して作り直すことで、Podを停止すると一時ディスクが空になる動きを再現する。
 """
 
 import json
@@ -22,7 +22,7 @@ from tests.restoring import snapshot
 
 LABEL = "Docker"
 ENTRY = "/workspace/setup/restore.sh"
-FALLBACK = "Python 3.12 以上が見つからないため、復元用の一式に入っているPythonを使います。"
+FALLBACK = "Python 3.12 以上が見つからないため、復元用の一式に入っているPythonを、作業用の場所（/tmp/"
 # コンテナーの中で、復元したPythonを使って2つのサーバーに問い合わせる
 ASK = """
 import http.client, json, pathlib
@@ -122,6 +122,17 @@ class WithoutPython(InContainer):
             self.assertIn(part, done.text)
         self.assertNotEqual(self.inside("test", "-e", "/opt/ai").code, 0, "一時領域を作っています")
         self.assertEqual(self.inside("sh", "-c", "ls -A /tmp").text, "", "展開したPythonが残っています")
+
+    def test_1_check(self) -> None:
+        """復元04：Pythonがなければ、点検でも一式のPythonを作業用の場所に展開し、終わったら消す。ほかには書き込まない"""
+        before = snapshot(self.persistent)
+        done = self.call("check")
+        self.assertEqual(done.code, 0, done.text)
+        self.assertIn(FALLBACK, done.text)
+        self.assertRegex(done.text, r"未確認 +GPU .*nvidia-smi")
+        self.assertEqual(self.inside("sh", "-c", "ls -A /tmp").text, "", "展開したPythonが残っています")
+        self.assertNotEqual(self.inside("test", "-e", "/opt/ai").code, 0, "一時領域を作っています")
+        self.assertEqual(snapshot(self.persistent), before)
 
     def test_2_first_start(self) -> None:
         """復元01：Pythonのないコンテナーで、読み取り専用の /workspace から /opt/ai へ復元して起動できる"""

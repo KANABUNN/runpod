@@ -4,15 +4,19 @@ import contextlib
 import io
 import json
 import subprocess
+from collections.abc import Callable
+from pathlib import Path
 from unittest import mock
 
 from rehearsal.__main__ import main
 from rehearsal.stage import PORTS, Stage
-from restore.japanese import GUIDE
+from restore.japanese import GUIDE, make_notebooks
 from restore.kit import RESTORER
-from tests.restoring import Restoring, snapshot, without_real_software
+from tests.restoring import Restoring, snapshot, unreadable, without_real_software
 
 _RUN = Stage.run
+# 取り消しになる答え。None は、答えを入力できない場所から呼ばれたとき
+REFUSALS = ("n", "", None)
 
 
 class Rehearsal(Restoring):
@@ -33,16 +37,35 @@ class Rehearsal(Restoring):
         replaced.start()
         self.addCleanup(replaced.stop)
 
-    def run_main(self, *arguments: str, answer: str | None = None) -> tuple[int, str]:
-        """予行演習のコマンドを1つ実行し、終了コードと表示を返す。`answer` は、尋ねられたときの答え。"""
+    def run_main(self, *arguments: str, answer: str | Callable[[str], str] | None = None) -> tuple[int, str]:
+        """予行演習のコマンドを1つ実行し、終了コードと表示を返す。`answer` は、尋ねられたときの答えか、答えるまでにすること。"""
         shown = io.StringIO()
-        asked = mock.patch("builtins.input", side_effect=[answer] if answer else EOFError)
+        replies = EOFError if answer is None else [answer] if isinstance(answer, str) else answer
+        asked = mock.patch("builtins.input", side_effect=replies)
         with asked, contextlib.redirect_stdout(shown), contextlib.redirect_stderr(shown):
             try:
                 code = main([*arguments, "--folder", str(self.stage.folder)])
             except SystemExit as stopped:
                 code = stopped.code
         return code, shown.getvalue()
+
+    def make_work(self) -> Path:
+        """復元した直後と同じ作業フォルダー。中には、配布したままの案内だけがある。"""
+        with self.stage.area.locked():
+            make_notebooks(self.stage.area)
+        return self.stage.area.notebooks
+
+    def assert_refused(self, *expected: str) -> None:
+        """取り消すと、ファイルも、動いているサービスも、前のまま変わらない。"""
+        before = snapshot(self.stage.folder)
+        for answer in REFUSALS:
+            with self.subTest(answer=answer):
+                code, text = self.run_main("reset", answer=answer)
+                self.assertEqual(code, 1, text)
+                for part in (*expected, "何も消していません"):
+                    self.assertIn(part, text)
+        self.assertEqual(snapshot(self.stage.folder), before)
+        self.assertEqual(self.used, [], "取り消したのに、サービスを終了させる処理を呼んでいます")
 
     def test_ports_are_kept(self) -> None:
         """案内に出たとおりに番号を変えると、次からも同じ番号を使う。誤った番号は残さない"""
@@ -71,28 +94,114 @@ class Rehearsal(Restoring):
         """復元02：空にする前に、作業フォルダーの自分のファイルを示して確かめる。永続領域には触れない"""
         before = snapshot(self.stage.persistent)
         self.assertIn("もともと空", self.run_main("reset")[1])
-        with self.stage.area.locked():
-            self.stage.area.notebooks.mkdir()
-        (self.stage.area.notebooks / GUIDE).write_text("案内", encoding="utf-8")
-        mine = self.stage.area.notebooks / "自分の ノート.ipynb"
-        mine.write_text("大切", encoding="utf-8")
-        # 答えを入力できない場所から呼ばれたとき（None）も、消さない
-        for answer in ("n", None):
-            code, text = self.run_main("reset", answer=answer)
-            self.assertEqual((code, mine.read_text(encoding="utf-8")), (1, "大切"))
-            self.assertIn("自分の ノート.ipynb", text)
-            self.assertIn("何も消していません", text)
-            self.assertNotIn(GUIDE, text)
+        work = self.make_work()
+        # JupyterLabが自動で作る控えは数えない。名前の似た、自分のフォルダーは数える
+        for name in ("自分の ノート.ipynb", ".ipynb_checkpoints/自動の控え.ipynb", "旧.ipynb_checkpoints/古い メモ.txt"):
+            (work / name).parent.mkdir(exist_ok=True)
+            (work / name).write_text("大切", encoding="utf-8")
+        self.assert_refused("2件のファイル", "自分の ノート.ipynb", "旧.ipynb_checkpoints/古い メモ.txt")
+        # 終了できなかったときも、消さない
+        ready = snapshot(self.stage.folder)
+        with mock.patch.object(Stage, "run", return_value=1):
+            self.assertEqual(self.run_main("reset", answer="y")[0], 1)
+        self.assertEqual(snapshot(self.stage.folder), ready)
+        code, text = self.run_main("reset", answer="y")
+        self.assertEqual(code, 0, text)
+        self.assertNotIn(GUIDE, text, "配布したままの案内を、利用者のファイルに数えています")
+        self.assertEqual(list(self.stage.temporary.iterdir()), [])
+        # 配布したままの案内だけなら、尋ねない
+        self.make_work()
+        code, text = self.run_main("reset")
+        self.assertEqual(code, 0, text)
+        self.assertNotIn("y を入力", text)
+        self.assertEqual(list(self.stage.temporary.iterdir()), [])
+        self.assertEqual(snapshot(self.stage.persistent), before)
+
+    def test_reset_asks_about_a_changed_guide(self) -> None:
+        """復元02：書き換えた案内と、同じ名前の別のファイルは、名前を示して確かめる。取り消せば何も変わらない"""
+        kept = snapshot(self.stage.persistent)
+        guide = self.make_work() / GUIDE
+        original = guide.read_bytes()
+        changed = {
+            "書き足した": original + "\n追記\n".encode(),
+            "1文字だけ変えた": original.replace("手".encode(), "足".encode(), 1),
+            "終わりの1文字を消した": original[:-1],
+            "中身を空にした": b"",
+            "同じ名前の別の内容": "自分のメモ".encode("utf-16"),
+        }
+        for case, data in changed.items():
+            self.assertNotEqual(data, original)
+            guide.write_bytes(data)
+            with self.subTest(case=case):
+                self.assert_refused("1件のファイル", GUIDE)
         self.assertEqual(self.run_main("reset", answer="y")[0], 0)
         self.assertEqual(list(self.stage.temporary.iterdir()), [])
-        # 起動時に作られる案内だけなら、尋ねない
-        with self.stage.area.locked():
-            self.stage.area.notebooks.mkdir()
-        (self.stage.area.notebooks / GUIDE).write_text("案内", encoding="utf-8")
-        code, text = self.run_main("reset")
-        self.assertEqual(code, 0)
-        self.assertNotIn("y を入力", text)
-        self.assertEqual(snapshot(self.stage.persistent), before)
+        self.assertEqual(snapshot(self.stage.persistent), kept)
+
+    def test_reset_counts_the_changed_guide_too(self) -> None:
+        """復元02：ほかのファイルと一緒なら、書き換えた案内も数に入れる。件数が多くても、案内の名前は隠れない"""
+        work = self.make_work()
+        with (work / GUIDE).open("ab") as file:
+            file.write("\n追記\n".encode())
+        (work / "復元 日本語メモ.txt").write_text("大切", encoding="utf-8")
+        self.assert_refused("2件のファイル", GUIDE, "復元 日本語メモ.txt")
+        for number in range(1, 12):
+            (work / f"{number:02}.txt").write_text("x", encoding="utf-8")
+        self.assert_refused("13件のファイル", GUIDE, "ほか3件")
+        if work.with_name("NOTEBOOKS").exists():  # 大文字と小文字を区別しないWindowsでは、名前が少し違っても同じ場所
+            work.rename(work.with_name("Notebooks"))
+            self.assert_refused("13件のファイル", GUIDE)
+
+    def test_reset_stops_when_it_cannot_read(self) -> None:
+        """復元02：案内やフォルダーを読み取れなければ、尋ねずに中止し、原因と次の操作を示す。何も変わらない"""
+        work = self.make_work()
+        (work / "復元 日本語メモ.txt").write_text("大切", encoding="utf-8")
+        (work / "資料").mkdir()
+        (work / "資料" / "表.csv").write_text("1,2", encoding="utf-8")
+        before = snapshot(self.stage.folder)
+        for path in (work / GUIDE, work / "資料", work):
+            with self.subTest(path=path.name):
+                with unreadable(path):
+                    code, text = self.run_main("reset", answer="y")
+                self.assertEqual(code, 1, text)
+                self.assert_explained(text, path.name, "読み取れない", "何も消していません", "もう一度", "PermissionError")
+                self.assertNotIn("y を入力", text)
+        self.assertEqual(snapshot(self.stage.folder), before)
+        self.assertEqual(self.used, [], "中止したのに、サービスを終了させる処理を呼んでいます")
+
+    def test_reset_keeps_what_was_not_shown(self) -> None:
+        """復元02：確かめている間に書き換えた案内や増えたファイルは、消す直前に見つけ、何も消さずに止まる"""
+        work = self.make_work()
+        guide, original = work / GUIDE, (work / GUIDE).read_bytes()
+        shown = work / "復元 日本語メモ.txt"
+
+        def change(_: object) -> str:
+            guide.write_bytes(original + "\n追記\n".encode())
+            (work / "新しいメモ.txt").write_text("大切", encoding="utf-8")
+            return "y"
+
+        def refused(done: tuple[int, str]) -> None:
+            code, text = done
+            self.assertEqual(code, 1, text)
+            self.assert_explained(
+                text, "確かめている間に", GUIDE, "新しいメモ.txt", "何も消していません", "終了した状態", "もう一度"
+            )
+            self.assertEqual((guide.stat().st_size > len(original), (work / "新しいメモ.txt").exists()), (True, True))
+
+        shown.write_text("消してよい", encoding="utf-8")
+        refused(self.run_main("reset", answer=change))
+        self.assertTrue(shown.exists())
+        self.assertEqual([command[3] for command in self.used], ["stop"])
+        # 尋ねずに進んだときも、終了させている間の保存を見逃さない
+        for path in (shown, work / "新しいメモ.txt"):
+            path.unlink()
+        guide.write_bytes(original)
+        with mock.patch.object(Stage, "run", lambda stage, name: change(name) and 0):
+            refused(self.run_main("reset"))
+        # 見せたファイルが減っただけなら、そのまま進む
+        code, text = self.run_main("reset", answer=lambda _: (work / "新しいメモ.txt").unlink() or "y")
+        self.assertEqual(code, 0, text)
+        self.assertEqual(list(self.stage.temporary.iterdir()), [])
 
     def test_interruption_is_explained_once(self) -> None:
         """復元05：Ctrl+C のときは、復元処理が片付けて案内するのを待ち、同じ案内を重ねない"""
