@@ -119,6 +119,14 @@ class LabScreen:
         self.click(".jp-FileBrowser-toolbar [data-jp-item-name=refresh] jp-button")
         self.page.wait(f"{_TEXTS % json.dumps(_FILES)}.includes({json.dumps(name)})", message=f"一覧に {name}")
 
+    def save(self) -> None:
+        """書き換えたファイルを、Ctrl+Sで上書き保存する。"""
+        changed = f"document.querySelector('{_TAB}').matches('.jp-mod-dirty')"
+        # 印は、文字より少し遅れて出る。待たずに保存すると、終わる前に「保存済み」とみなしてしまう
+        self.page.wait(changed, message="書き換えた印が、タブに出る")
+        self.page.press("s", ctrl=True)
+        self.page.wait(f"!{changed}", message="上書き保存が終わる")
+
     def close_tab(self) -> None:
         name = self.texts(f"{_TAB} .lm-TabBar-tabLabel")[0]
         self.click(f"{_TAB} .lm-TabBar-tabCloseIcon")

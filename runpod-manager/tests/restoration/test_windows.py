@@ -7,16 +7,18 @@ import subprocess
 import unittest
 from pathlib import Path
 from unittest import mock
+from urllib.parse import quote
 
 from prepare.bundle import manager_files
 from restore import processes
+from restore.japanese import GUIDE
 from tests.e2e.cdp import Chrome
 from tests.e2e.screen import Screen
 from tests.restoration.lab_screen import LabScreen
 from tests.restoration.support import (
     MENUS, NOTE_CODE, NOTE_OUTPUT, TEXT, RestoredServer, Sandbox, fact, folder_size, killed_at, newest_record, run, shot,
 )  # fmt: skip
-from tests.restoring import MIB, snapshot
+from tests.restoring import MIB, snapshot, unreadable
 
 THEMES = "@jupyterlab/apputils-extension:themes"
 
@@ -119,7 +121,7 @@ class Lifecycle(OnWindows):
         shot(screen.page, "55-restored-manager.png")
         lab = self.lab()
         self.assertEqual(lab.menus, MENUS)
-        self.assertEqual(lab.files, ["はじめにお読みください.md"])
+        self.assertEqual(lab.files, [GUIDE])
 
     def test_2_japanese(self) -> None:
         """復元06：JupyterLabの日本語メニュー、フォント、日本語名と空白を含むファイルの保存と開き直し、計算"""
@@ -231,6 +233,75 @@ class Lifecycle(OnWindows):
         self.assertIn("停止中", self.box.script("status").text)
         self.assertEqual(personal_places(), self.personal, "普段使いの設定が変わっています")
 
+    def test_7_nothing_to_lose(self) -> None:
+        """復元02：復元処理が置いたままの案内しかなければ、尋ねずに空にする。永続領域は変わらない"""
+        box = self.box
+        self.assertEqual([path.name for path in box.area.notebooks.iterdir()], [GUIDE])
+        before = snapshot(box.persistent)
+        done = box.script("reset")
+        self.assertEqual(done.code, 0, done.text)
+        self.assertNotIn("y を入力", done.text)
+        self.assertEqual(list(box.temporary.iterdir()), [])
+        self.assertEqual(snapshot(box.persistent), before, "永続領域が変わっています")
+
+
+class Reset(OnWindows):
+    """空にする前の確認。JupyterLabの画面で案内を書き換えてから、利用者と同じ操作で試す。"""
+
+    def state(self) -> tuple[object, ...]:
+        """取り消す前後で比べるもの。動いている処理、復元した版、作業フォルダーと永続領域の中身。"""
+        shown = self.box.run("status").text
+        self.assertEqual(shown.count("起動中"), 2, shown)
+        self.assertNotIn("応答がありません", shown)
+        area = self.box.area
+        return self.running(), area.versions(), snapshot(area.notebooks), snapshot(self.box.persistent)
+
+    def test_asks_before_emptying(self) -> None:
+        """復元02：書き換えた案内は、名前を示して確かめる。取り消しても、読めずに中止しても、サービスとファイルは前のまま"""
+        box, other = self.box, "復元 日本語メモ（追試）.txt"
+        done = box.script("start")
+        self.assertEqual(done.code, 0, done.text)
+        with Chrome() as chrome:
+            lab = LabScreen(chrome.new_page(), box.lab_url)
+            lab.open()
+            lab.open_file(GUIDE)
+            lab.write_text("大切な追記")
+            lab.save()
+        guide = box.area.notebooks / GUIDE
+        self.assertIn("大切な追記", guide.read_text(encoding="utf-8"))
+
+        before = self.state()
+        for given in ("n\n", "\n", ""):
+            with self.subTest(given=given):
+                done = box.script("reset", given=given)
+                self.assertEqual(done.code, 1, done.text)
+                for part in ("1件のファイル", GUIDE, "何も消していません"):
+                    self.assertIn(part, done.text)
+                self.assertEqual(self.state(), before)
+        with unreadable(guide):
+            done = box.script("reset", given="y\n")
+        self.assertEqual(done.code, 1, done.text)
+        self.assert_explained(done.text, GUIDE, "読み取れない", "何も消していません", "PermissionError")
+        self.assertEqual(self.state(), before)
+
+        url, token = f"http://127.0.0.1:{box.ports['jupyter_port']}/", (box.area.run / "jupyterlab-token").read_text("ascii")
+        ask(url, "PUT", f"/api/contents/{quote(other)}", {"type": "file", "format": "text", "content": TEXT}, token)
+        before = self.state()
+        done = box.script("reset", given="n\n")
+        self.assertEqual(done.code, 1, done.text)
+        for part in ("2件のファイル", GUIDE, other):
+            self.assertIn(part, done.text)
+        self.assertEqual(self.state(), before)
+
+        kept = snapshot(box.persistent)
+        for part in ("setup/settings/manager/appearance.json", "setup/releases/", "models/ダミーモデル（試験用）"):
+            self.assertTrue(any(name.startswith(part) for name in kept), f"比べる対象に {part} がありません")
+        done = box.script("reset", given="y\n")
+        self.assertEqual(done.code, 0, done.text)
+        self.assertEqual(list(box.temporary.iterdir()), [])
+        self.assertEqual(processes.running_in(box.folder), [])
+        self.assertEqual(snapshot(box.persistent), kept, "永続領域が変わっています")
+
 
 class Faults(OnWindows):
     def refused(self, *expected: str, more: tuple[str, ...] = ()) -> None:
@@ -267,14 +338,8 @@ class Faults(OnWindows):
             self.box.persistent.mkdir(exist_ok=True)
         self.box.persistent.rmdir()
         kept.rename(self.box.persistent)
-        # 実際に読み取りの権限を外して確かめる。対象は、この試験が作ったフォルダーだけ
-        setup = str(self.box.persistent / "setup")
-        who = f"{os.environ['USERDOMAIN']}\\{os.environ['USERNAME']}"
-        subprocess.run(["icacls", setup, "/deny", f"{who}:(OI)(CI)(RD)"], check=True, capture_output=True)
-        try:
+        with unreadable(self.box.persistent / "setup"):
             done = self.box.script("start")
-        finally:
-            subprocess.run(["icacls", setup, "/remove:d", who], check=True, capture_output=True)
         self.assertEqual(done.code, 1, done.text)
         self.assert_explained(done.text, "ありますが、読み取れません", "PermissionError")
         self.assertFalse(self.box.temporary.exists())

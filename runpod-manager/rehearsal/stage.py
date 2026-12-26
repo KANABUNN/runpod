@@ -11,10 +11,10 @@ from prepare.__main__ import DOWNLOADS, prepare
 from restore import store
 from restore.area import Area, read_json, remove, write_json
 from restore.cli import NEEDS_KIT
-from restore.japanese import GUIDE
+from restore.japanese import GUIDE, guide_is_untouched
 from restore.kit import RESTORER, Kit
 from restore.machine import Machine
-from restore.problems import Problem
+from restore.problems import Problem, original
 from restore.runtime import Runtime
 from runpod_manager.web.launcher import open_url
 
@@ -23,6 +23,13 @@ DEFAULT_FOLDER = PROJECT / ".rehearsal"
 STAGE = "予行演習の用意"
 PORTS = {"manager_port": 8795, "jupyter_port": 8895}
 _DUMMY_FOLDER = "ダミーモデル（試験用） 本物ではありません"
+# JupyterLabが自動で作る控えのフォルダー
+_CHECKPOINTS = ".ipynb_checkpoints"
+# 消す前の確認で、名前を示すファイルの数
+_SHOWN = 10
+# 空にするのをやめたときの、影響を受けた範囲
+_UNTOUCHED = "何も消していません。作業フォルダーのファイルも、管理画面とJupyterLabも、前のままです。"
+_ONLY_STOPPED = "何も消していません。管理画面とJupyterLabは、終了した状態です。"
 
 
 class Stage:
@@ -144,30 +151,57 @@ class Stage:
         print("管理画面とJupyterLabを、Chromeで開きました。")
         return 0
 
-    def user_files(self) -> list[str]:
-        """一時領域の作業フォルダーにある、利用者のファイル。起動時に作られる案内は数えない。"""
+    def user_files(self, effect: str = _UNTOUCHED) -> list[str]:
+        """作業フォルダーにある、利用者のファイル。内容の変わった案内があれば、最初に並べる。
+
+        配布したままの案内と、JupyterLabが自動で作る控えは数えない。読み取れないものがあれば、
+        消してよいかを決められないので、数えずに進まず、理由と `effect` を伝えて止まる。
+        """
         folder = self.area.notebooks
-        found = (path.relative_to(folder).as_posix() for path in folder.rglob("*") if path.is_file())
-        return sorted(name for name in found if name != GUIDE and ".ipynb_checkpoints/" not in name)
+        found: list[str] = []
+        try:
+            try:
+                folder.lstat()
+            except FileNotFoundError:
+                return []  # 作業フォルダーを作る前に止まっていた
+            for place, folders, files in folder.walk(on_error=_give_up):
+                folders[:] = [name for name in folders if name != _CHECKPOINTS]
+                found += [(place / name).relative_to(folder).as_posix() for name in files]
+            if GUIDE in found and guide_is_untouched(self.area):
+                found.remove(GUIDE)
+        except OSError as error:
+            raise _cannot_tell(error, folder, effect) from None
+        return sorted(found, key=lambda name: (name != GUIDE, name))
+
+    def _agreed(self, files: list[str]) -> bool:
+        """消えるファイルを示して、消してよいかを尋ねる。"""
+        print(f"作業フォルダーに、{len(files)}件のファイルがあります。空にすると元に戻せません。")
+        for name in files[:_SHOWN]:
+            print(f"  {name}{'（配布した案内と、内容が違います）' if name == GUIDE else ''}")
+        if len(files) > _SHOWN:
+            print(f"  ほか{len(files) - _SHOWN}件")
+        print(f"残すものがあれば、n と入力して取り消し、先に別の場所へ保存してください（{self.area.notebooks}）。")
+        try:
+            answer = input("消してもよければ y を入力してください： ")
+        except EOFError:
+            print()
+            return False  # 答えを入力できない場所から呼ばれた
+        return answer.strip().lower() == "y"
 
     def reset(self, *, ask: bool = True) -> int:
         """一時領域を空にする。永続領域には触れない。"""
         if not self.area.inspect():
             print("一時領域は、もともと空です。")
             return 0
-        if ask and (files := self.user_files()):
-            print(f"作業フォルダーに、{len(files)}件のファイルがあります。空にすると元に戻せません。")
-            print("".join(f"  {name}\n" for name in files[:10]), end="")
-            try:
-                answer = input("消してもよければ y を入力してください： ")
-            except EOFError:
-                answer = ""  # 答えを入力できない場所から呼ばれた
-                print()
-            if answer.strip().lower() != "y":
-                print("何も消していません。")
-                return 1
+        files = self.user_files() if ask else []
+        if files and not self._agreed(files):
+            print("何も消していません。管理画面とJupyterLabも、前のままです。")
+            return 1
         if code := self.run("stop"):
             return code
+        # JupyterLabからは、もう書き込まれない。ここまでの間に変わったものがあれば、見せていないので消さない
+        if ask and (added := [name for name in self.user_files(_ONLY_STOPPED) if name not in files]):
+            raise _changed_meanwhile(added, self.area.notebooks)
         try:
             for path in self.temporary.iterdir():
                 remove(path)
@@ -175,3 +209,36 @@ class Stage:
             raise self.area.write_problem(STAGE, error) from None
         print("一時領域を空にしました。永続領域（一式、設定、モデル）はそのままです。")
         return 0
+
+
+def _give_up(error: OSError) -> None:
+    raise error
+
+
+def _cannot_tell(error: OSError, folder: Path, effect: str) -> Problem:
+    return Problem(
+        "WORK_UNREADABLE",
+        "作業フォルダーの確認",
+        f"{error.filename or folder} を読み取れないため、消してよいかを確かめられません。",
+        (
+            "ほかのソフトで開いているときは、閉じてから、もう一度 {me} reset を実行してください。",
+            "変わらないときは、このファイルやフォルダーを読む権限があるかを確かめてください。",
+            "残すものがないと分かっているときは、{me} reset --yes で、確認せずに空にできます。",
+        ),
+        raw=original(error),
+        effect=effect,
+    )
+
+
+def _changed_meanwhile(added: list[str], folder: Path) -> Problem:
+    names = "、".join(added[:_SHOWN]) + (f"、ほか{len(added) - _SHOWN}件" if len(added) > _SHOWN else "")
+    return Problem(
+        "WORK_CHANGED",
+        "作業フォルダーの確認",
+        f"確かめている間に、作業フォルダーのファイルが変わりました（{names}）。",
+        (
+            f"残すものがあれば、先に別の場所へ保存してください（{folder}）。",
+            "もう一度 {me} reset を実行してください。いまあるファイルを示して、確かめ直します。",
+        ),
+        effect=_ONLY_STOPPED,
+    )

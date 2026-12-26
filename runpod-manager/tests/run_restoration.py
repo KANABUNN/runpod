@@ -40,7 +40,7 @@ TIMED = {
     "docker": f"{_DOCKER}.WithoutPython",
 }
 OTHERS = {
-    "windows": [f"{_WINDOWS}.{name}" for name in ("Faults", "Interrupted", "InterruptedLate", "BrokenUpdate")],
+    "windows": [f"{_WINDOWS}.{name}" for name in ("Faults", "Interrupted", "InterruptedLate", "BrokenUpdate", "Reset")],
     "linux": [f"{_LINUX}.{name}" for name in ("Faults", "Interrupted", "Screens")],
     "docker": [f"{_DOCKER}.AtStartup"],
 }
@@ -74,7 +74,8 @@ UNTESTED = """## このPCでは確かめられないこと
 
 - 本物のGlobal Volume：読み取りの速さ、書き込みや一覧の反映の遅れ、`check` や `save-settings` の動き
 - 本物のPod：起動コマンドからの呼び出し、停止と再開、一時ディスクの実際の空き、使うイメージとの相性
-- GPU（NVIDIA A40）と、CUDAを使うソフト
+- GPU：NVIDIA A40として認識されることと、メモリーの容量。復元処理の `check` では調べないため、別に確かめる
+- CUDAを使うソフト
 - 外から画面を開くための、Runpodの接続経路と認証
 """
 
@@ -121,7 +122,7 @@ def environments(rows: list[Row]) -> list[str]:
             version = chrome.version
         lines.append(f"| Windows | {platform.system()} {platform.version()}、Python {platform.python_version()}、{version} |")
     if "linux" in tested:
-        lines.append(f"| WSL | {linux.describe()}。Chromeで開く1件のほかは、ネットワークのない専用の名前空間 |")
+        lines.append(f"| WSL | {linux.describe()}。Chromeで開く1件と、`reset` の確認の1件のほかは、ネットワークのない専用の名前空間 |")
     if "docker" in tested:
         lines.append(f"| Docker | {linux.describe_docker()}。ネットワークなし、Pythonなし |")
     return [f"PCの処理装置は {processor()} です。", "", "| 環境 | 内容 |", "|---|---|", *lines]

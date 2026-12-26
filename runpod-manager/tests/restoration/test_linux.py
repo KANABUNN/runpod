@@ -20,6 +20,7 @@ from urllib.parse import quote
 
 from restore import processes
 from restore.area import Area, remove
+from restore.japanese import GUIDE
 from restore.kit import Kit
 from restore.services import ask
 from tests.e2e.cdp import Chrome
@@ -437,3 +438,21 @@ class Screens(unittest.TestCase):
         lab.close_tab()
         lab.open_file(note)
         self.assertEqual(lab.outputs(), NOTE_OUTPUT)
+
+    def test_reset_asks_first(self) -> None:
+        """復元02：Linuxでも、置いたままの案内は数えず、書き換えた案内は確かめる。取り消せば、サービスは動いたまま"""
+        self.assertEqual(self.rehearse("start").code, 0)
+        notebooks = f"{self.folder}/temporary/notebooks"
+        for command, expected in (
+            (("touch", f"{notebooks}/復元 日本語メモ.txt"), False),
+            (("tee", "-a", f"{notebooks}/{GUIDE}"), True),
+        ):
+            self.assertEqual(run(on_linux(*command), given="追記\n").code, 0)
+            done = self.rehearse("reset")
+            self.assertEqual(done.code, 1, done.text)
+            self.assertIn("復元 日本語メモ.txt", done.text)
+            self.assertEqual(f"  {GUIDE}（" in done.text, expected, done.text)
+            self.assertIn("何も消していません", done.text)
+        status = self.rehearse("status").text
+        self.assertEqual(status.count("起動中"), 2, status)
+        self.assertNotIn("応答がありません", status)

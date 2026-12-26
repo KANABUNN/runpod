@@ -71,14 +71,17 @@ class Sandbox:
     def run(self, name: str, *more: str) -> Result:
         return run(self.command(name, *more))
 
-    def script(self, name: str, *more: str, path: str | None = None) -> Result:
-        """利用者と同じように、PowerShellから rehearsal.ps1 を実行する。`path` は、ソフトを探す場所。"""
+    def script(self, name: str, *more: str, path: str | None = None, given: str = "") -> Result:
+        """利用者と同じように、PowerShellから rehearsal.ps1 を実行する。
+
+        `path` は、ソフトを探す場所。`given` は、尋ねられたときに入力する文。空なら、入力できない場所からの実行になる。
+        """
         parts = [PROJECT / "rehearsal.ps1", name, *more, "--folder", self.folder]
         quoted = " ".join(f"'{part}'" for part in parts)
         # 表示をUTF-8で受け取る
         line = f"[Console]::OutputEncoding = [Text.Encoding]::UTF8; & {quoted}; exit $LASTEXITCODE"
         powershell = shutil.which("powershell") or "powershell"
-        return run([powershell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", line], path=path)
+        return run([powershell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", line], path=path, given=given)
 
     def close(self) -> list[str]:
         """終了させて消す。残ったものがあれば、その説明を返す。"""
@@ -96,10 +99,11 @@ class Sandbox:
         return left
 
 
-def run(command: list[str], *, path: str | None = None) -> Result:
+def run(command: list[str], *, path: str | None = None, given: str = "") -> Result:
     started = time.perf_counter()
+    source = {"input": given.encode()} if given else {"stdin": subprocess.DEVNULL}
     done = subprocess.run(
-        command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=300,
+        command, **source, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=300,
         env={**os.environ, "PYTHONUTF8": "1"} | ({} if path is None else {"PATH": path}),
     )  # fmt: skip
     return Result(done.returncode, done.stdout.decode("utf-8", errors="replace"), time.perf_counter() - started)

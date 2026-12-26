@@ -11,8 +11,10 @@ import gzip
 import hashlib
 import io
 import json
+import os
 import shutil
 import socket
+import subprocess
 import tarfile
 import tempfile
 import unittest
@@ -50,6 +52,29 @@ def snapshot(folder: Path) -> dict[str, tuple[int, str]]:
         for path in sorted(folder.rglob("*"))
         if path.is_file()
     }
+
+
+@contextlib.contextmanager
+def unreadable(path: Path) -> Iterator[None]:
+    """ファイルかフォルダーから、読み取りの権限を実際に外す。使うのは、試験が作ったものだけ。"""
+    if os.name == "nt":
+        who = f"{os.environ['USERDOMAIN']}\\{os.environ['USERNAME']}"
+        scope = "(OI)(CI)" if path.is_dir() else ""
+        off, on = ["/deny", f"{who}:{scope}(RD)"], ["/remove:d", who]
+        subprocess.run(["icacls", str(path), *off], check=True, capture_output=True)
+        try:
+            yield
+        finally:
+            subprocess.run(["icacls", str(path), *on], check=True, capture_output=True)
+        return
+    if os.geteuid() == 0:
+        raise unittest.SkipTest("管理者として動いていて、権限を外しても読めてしまう")
+    mode = path.stat().st_mode
+    path.chmod(0)
+    try:
+        yield
+    finally:
+        path.chmod(mode)
 
 
 def make_tar(files: dict[str, bytes], links: dict[str, str] | None = None) -> bytes:

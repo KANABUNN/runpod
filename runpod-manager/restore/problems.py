@@ -114,7 +114,7 @@ def source_not_mounted(path: Path) -> Problem:
     return Problem(
         "SOURCE_NOT_MOUNTED",
         SOURCE,
-        f"{path} には、ボリュームがマウントされていません。停止すると消える、普通のフォルダーです。",
+        f"{path} には、ボリュームがマウントされていません。Podを停止すると消える、普通のフォルダーです。",
         (
             "ボリュームの実際のマウント先を確かめ、その場所を --persistent に指定してください。",
             "手元のPCでの予行演習なら、--rehearsal を付けてください。",

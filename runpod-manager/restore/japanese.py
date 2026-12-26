@@ -34,14 +34,21 @@ LAB_DEFAULTS = {
 }
 # 作業フォルダーに置く案内
 GUIDE = "はじめにお読みください.md"
-_GUIDE_TEXT = """# はじめにお読みください
+# 案内の原文。置く側（make_notebooks）も、書き換えられたかを見分ける側（guide_is_untouched）も、これだけを使う
+_GUIDE_DATA = """# はじめにお読みください
 
-このフォルダーは、**停止すると消える一時領域**にあります。
+このフォルダーは**一時領域**にあります。ここのファイルが残るかどうかは、操作によって違います。
 
-- 残したいファイルは、停止する前に、左側の一覧で右クリックし「ダウンロード」で手元に保存してください。
-- JupyterLabの設定（配色や文字の大きさなど）は、`save-settings` を実行したときだけ、永続領域に控えます。
-- 日本語や空白を含むファイル名も、そのまま使えます。
-"""
+- `stop`（管理画面とJupyterLabを終了する）… 残ります。もう一度 `start` を実行すると、また開けます。
+- Podの停止や作り直し … **消えます。**
+- `reset`（予行演習で、一時領域を空にする）… **消えます。**
+- `save-settings` … ここのファイルは控えません。永続領域に控えるのは、JupyterLabの設定（配色や文字の大きさなど）だけです。
+
+残したいファイルは、消える前に手元のPCへ保存してください。左側の一覧で右クリックし、「ダウンロード」を選びます。
+保存したら、手元で開いて中身を確かめてください。
+
+日本語や空白を含むファイル名も、そのまま使えます。
+""".encode()
 # 文字コードの違いで壊れやすい文字、環境依存の文字、4バイトの文字
 _SAMPLE = "日本語 かな カナ ｶﾅ 〜 − ① ㈱ 髙 﨑 𠮷 😀"
 _FILE_NAME = "日本語 の ファイル（確認用）①.txt"
@@ -71,7 +78,13 @@ def make_notebooks(area: Area) -> None:
     """作業フォルダーを用意する。すでにあれば、中のファイルには触れない。"""
     if not area.notebooks.exists():
         area.notebooks.mkdir()
-        (area.notebooks / GUIDE).write_text(_GUIDE_TEXT, encoding="utf-8")
+        (area.notebooks / GUIDE).write_bytes(_GUIDE_DATA)
+
+
+def guide_is_untouched(area: Area) -> bool:
+    """案内が、置いたときの内容のままか。読み取れないときは、そのままとはみなさず OSError を伝える。"""
+    with (area.notebooks / GUIDE).open("rb") as file:
+        return file.read(len(_GUIDE_DATA) + 1) == _GUIDE_DATA
 
 
 def examine(area: Area, runtime: Runtime) -> list[Finding]:

@@ -1,4 +1,4 @@
-"""復元を始める前の点検。何も書き込まない。
+"""復元を始める前の点検。永続領域にも一時領域にも書き込まない。
 
 上から順に確かめ、続けられないことが分かった時点で、理由と次の操作を伝えて止まる。
 """
@@ -156,4 +156,4 @@ class Preflight:
         if self._rehearsal:
             self._report.found("GPU", SIMULATED, "NVIDIA A40（46,068 MiB）として表示する。実物は確かめていない")
         else:
-            self._report.found("GPU", UNKNOWN, "復元には使わないため、確かめていない")
+            self._report.found("GPU", UNKNOWN, "復元には使わないため、確かめていない。nvidia-smi などで、別に確かめる")
