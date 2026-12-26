@@ -212,7 +212,8 @@ class Chrome:
         except subprocess.TimeoutExpired:
             self._process.kill()
             self._process.wait(timeout=10)
-        for _ in range(20):
+        # Chromeの記録係は、本体が終わったあとも、少しの間ファイルを書いている
+        for _ in range(100):
             shutil.rmtree(self._profile, ignore_errors=True)
             if not os.path.exists(self._profile):
                 break
@@ -240,6 +241,7 @@ _KEYS = {
     "ArrowLeft": (37, ""),
     "Backspace": (8, ""),
     "a": (65, "a"),
+    "s": (83, "s"),
 }
 
 
@@ -354,9 +356,9 @@ class Page:
 
     # --- 操作 ---------------------------------------------------------
 
-    def click_at(self, x: float, y: float, held: Callable[[], None] | None = None) -> None:
-        """`held` は、ボタンを押してから離すまでの間に起こすこと。"""
-        mouse = {"x": x, "y": y, "button": "left", "clickCount": 1}
+    def click_at(self, x: float, y: float, held: Callable[[], None] | None = None, *, count: int = 1) -> None:
+        """`held` は、ボタンを押してから離すまでの間に起こすこと。`count` は、続けて押した回数。"""
+        mouse = {"x": x, "y": y, "button": "left", "clickCount": count}
         self.call("Input.dispatchMouseEvent", type="mousePressed", **mouse)
         if held:
             held()
@@ -372,7 +374,7 @@ class Page:
         modifiers = (2 if ctrl else 0) | (8 if shift else 0)
         common = {
             "key": key,
-            "code": {" ": "Space", "a": "KeyA"}.get(key, key),
+            "code": {" ": "Space", "a": "KeyA", "s": "KeyS"}.get(key, key),
             "windowsVirtualKeyCode": code,
             "modifiers": modifiers,
         }

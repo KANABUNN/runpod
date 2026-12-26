@@ -67,11 +67,15 @@ def _chrome_path() -> str | None:
     return None
 
 
-def open_browser(port: int) -> None:
+def open_url(url: str) -> None:
     """Chromeがあれば Chrome で、なければ既定のブラウザーで開く。"""
     chrome = _chrome_path()
-    if chrome is None or not webbrowser.BackgroundBrowser(chrome).open(_url(port)):
-        webbrowser.open(_url(port))
+    if chrome is None or not webbrowser.BackgroundBrowser(chrome).open(url):
+        webbrowser.open(url)
+
+
+def open_browser(port: int) -> None:
+    open_url(_url(port))
 
 
 def serve(port: int, *, open_page: bool, settings_dir: Path = SETTINGS_DIR) -> int:

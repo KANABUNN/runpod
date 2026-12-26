@@ -1,8 +1,10 @@
 """すべてのテストを並行して実行し、結果を表にまとめる。
 
     python -m tests.run_all            すべて（Chromeを使う試験を含む。1分ほど）
-    python -m tests.run_all --unit     単体テストだけ（数秒）
+    python -m tests.run_all --unit     単体テストだけ（30秒ほど）
     python -m tests.run_all --report   結果を docs/試験結果.md にも書き出す
+    python -m tests.run_all --restored 版のフォルダー
+                                       復元した管理画面を対象に、Chromeを使う試験をする
 
 終了コードは、すべて合格なら0、不合格があれば1。Chromeを使えないなど、試験環境の問題で
 確かめられなかった項目があれば2で、理由と一緒に記録する（合格には数えない）。
@@ -26,6 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from tests.e2e.cdp import Chrome, ChromeUnavailable, environment_problem
+from tests.e2e.screen import RESTORED
 
 PROJECT = Path(__file__).resolve().parents[1]
 REPORT = PROJECT / "docs" / "試験結果.md"
@@ -71,6 +74,14 @@ TABLES = (
         "14は保存名の案内と種類欄です。"
         "画面を出さないChromeではOSの保存ダイアログを開けないため、「画面」の試験では保存先を選ぶところだけを"
         "差し替え、ブラウザーの中の保存領域へ書き込んでいます。",
+    ),
+    (
+        "復元",
+        "日本語環境と管理画面の復元",
+        "01は初回起動、02は停止後の再作成、03はそのままの再実行、04は復元元の欠落・誤指定、"
+        "05は容量不足・破損・中断、06は日本語表示、07は既存機能と隔離です。"
+        "ここに載せるのは、数十KBの小さな一式を使い、JupyterLabの導入と起動を差し替えた単体テストです。"
+        "本物の一式を使う通し試験の結果は [復元試験結果.md](復元試験結果.md) にあります。",
     ),
 )
 MARK = "@@result "
@@ -134,12 +145,7 @@ class Recorder(unittest.TestResult):
 
 
 def run_child(name: str) -> None:
-    loader = unittest.defaultTestLoader
-    if name == UNIT:
-        suite = loader.discover(str(PROJECT / "tests" / "unit"), top_level_dir=str(PROJECT))
-    else:
-        suite = loader.loadTestsFromName(name)
-    suite.run(Recorder())
+    unittest.defaultTestLoader.loadTestsFromName(name).run(Recorder())
 
 
 def not_run(name: str, reason: str) -> list[Row]:
@@ -160,6 +166,13 @@ def not_run(name: str, reason: str) -> list[Row]:
 # --- 親プロセス：まとまりごとに並行して動かす ------------------------------
 
 
+def unit_groups() -> list[str]:
+    names = sorted(path.stem for path in (PROJECT / "tests" / "unit").glob("test_*.py"))
+    # 起動と終了を実際に行うものは長くかかるため、先に始める
+    names.sort(key=lambda name: name not in ("test_restore_services", "test_restore_build"))
+    return [f"{UNIT}.{name}" for name in names]
+
+
 def browser_groups() -> list[str]:
     names = []
     for module_name in BROWSER_MODULES:
@@ -172,26 +185,38 @@ def browser_groups() -> list[str]:
     return sorted(names, key=lambda name: order.get(name.rsplit(".", 1)[1], len(order)))
 
 
-def run_group(name: str) -> list[Row]:
+def child_command(name: str) -> list[str]:
+    return ["-X", "utf8", "-m", "tests.run_all", "--child", name]
+
+
+def run_group(name: str, command: list[str] | None = None) -> tuple[list[Row], str]:
+    """1まとまりを子プロセスで実行し、結果と、そのほかの表示を返す。"""
     done = subprocess.run(
-        [sys.executable, "-X", "utf8", "-m", "tests.run_all", "--child", name],
+        command or [sys.executable, *child_command(name)],
         cwd=PROJECT,
+        stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
         encoding="utf-8",
+        errors="replace",
         timeout=600,
     )
-    lines = done.stdout.splitlines()
-    rows = [json.loads(line.removeprefix(MARK)) for line in lines if line.startswith(MARK)]
+    rows, others = [], []
+    for line in done.stdout.splitlines():
+        if line.startswith(MARK):
+            rows.append(json.loads(line.removeprefix(MARK)))
+        else:
+            others.append(line)
+    shown = "\n".join(others)
     if done.returncode or not rows:
-        detail = (done.stdout + done.stderr)[-2000:]
+        detail = (shown + done.stderr)[-2000:]
         rows.append({"id": name, "title": name, "outcome": "failed", "detail": detail, "seconds": 0})
-    return [{**row, "group": name} for row in rows]
+    return [{**row, "group": UNIT if name.startswith(f"{UNIT}.") else name} for row in rows], shown
 
 
 def number_of(row: Row) -> str | None:
     """説明の先頭に書いた、合格条件やレビューなどの番号。"""
-    found = re.match(r"(T\d\d|レビュー\d|保存\d\d)：", row["title"])
+    found = re.match(r"(T\d\d|レビュー\d|保存\d\d|復元\d\d)：", row["title"])
     return found.group(1) if found else None
 
 
@@ -256,12 +281,15 @@ def main() -> int:
     parser = argparse.ArgumentParser(prog="python -m tests.run_all")
     parser.add_argument("--unit", action="store_true", help="単体テストだけを実行する")
     parser.add_argument("--report", action="store_true", help="結果を docs/試験結果.md に書き出す")
+    parser.add_argument("--restored", type=Path, metavar="フォルダー", help="復元した版のフォルダー。その管理画面を試験する")
     parser.add_argument("--child", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.child:
         run_child(args.child)
         return 0
 
+    if args.restored:
+        os.environ[RESTORED] = str(args.restored.resolve(strict=True))
     started = time.perf_counter()
     rows: list[Row] = []
     groups = [] if args.unit else browser_groups()
@@ -270,8 +298,8 @@ def main() -> int:
         rows = [row for name in groups for row in not_run(name, problem)]
         groups = []
     with ThreadPoolExecutor(PARALLEL) as pool:
-        for future in as_completed([pool.submit(run_group, name) for name in [*groups, UNIT]]):
-            result = future.result()
+        for future in as_completed([pool.submit(run_group, name) for name in [*groups, *unit_groups()]]):
+            result, _ = future.result()
             rows += result
             for row in result:
                 if row["group"] != UNIT or row["outcome"] != "passed":

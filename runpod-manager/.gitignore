@@ -2,6 +2,9 @@
 /.runtime/
 # 画面の配色の選択（使う人ごとの設定）
 /.settings/
+# 復元の予行演習に使うフォルダーと、準備で取得したファイル
+/.rehearsal/
+/.downloads/
 # 配布用のZIP
 /dist/
 __pycache__/
