@@ -20,6 +20,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from restore.runtime import Runtime
 from tests.e2e.cdp import Chrome, Page, PageError
 
 PROJECT = Path(__file__).resolve().parents[2]
@@ -39,6 +40,8 @@ ROUTES = {
 
 # 起動に渡す環境変数。認証情報やGPUの設定が入り込まないよう、必要なものだけに絞る
 KEPT_ENV = {"SYSTEMROOT", "PATH", "TEMP", "TMP", "HOME", "LANG"}
+# 復元した管理画面を試験するときに、版のフォルダーを入れる環境変数（tests.run_all --restored）
+RESTORED = "RUNPOD_MANAGER_RESTORED"
 
 _FIND = """
 const clean = (value) => value.replace(/\\s+/g, ' ').trim();
@@ -142,6 +145,11 @@ class AppServer:
     """利用者と同じ方法で起動した管理画面。"""
 
     def __init__(self, port: int | None = None, settings: Path | None = None) -> None:
+        # ふだんは、このフォルダーのものを試験する。復元したものを試験するときだけ、その場所に変える
+        self._python, self._place = sys.executable, PROJECT
+        if version := os.environ.get(RESTORED):
+            runtime = Runtime(Path(version))
+            self._python, self._place = str(runtime.python), runtime.manager
         if port is None:
             with socket.create_server(("127.0.0.1", 0)) as probe:
                 port = probe.getsockname()[1]
@@ -157,7 +165,7 @@ class AppServer:
         env = {k: v for k, v in os.environ.items() if k.upper() in KEPT_ENV}
         self.process = subprocess.Popen(
             self._command("--no-open", "--settings-dir", str(self.settings)),
-            cwd=PROJECT,
+            cwd=self._place,
             env={**env, "PYTHONUTF8": "1"},
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -180,11 +188,11 @@ class AppServer:
             raise RuntimeError("起動できませんでした：" + "\n".join(self.output))
 
     def _command(self, *options: str) -> list[str]:
-        return [sys.executable, "-m", "runpod_manager", "--port", str(self.port), *options]
+        return [self._python, "-m", "runpod_manager", "--port", str(self.port), *options]
 
     @property
     def record(self) -> Path:
-        return PROJECT / ".runtime" / f"server-{self.port}.json"
+        return self._place / ".runtime" / f"server-{self.port}.json"
 
     def post(self, command: str, **payload: Any) -> dict[str, Any]:
         """画面を通さずに操作を送る。準備や、待ち時間を飛ばすためだけに使う。"""
@@ -216,7 +224,7 @@ class AppServer:
     def stop(self) -> int:
         """`--stop` で終了し、終了コードを返す。"""
         subprocess.run(
-            self._command("--stop"), cwd=PROJECT, stdout=subprocess.DEVNULL, check=True, timeout=15
+            self._command("--stop"), cwd=self._place, stdout=subprocess.DEVNULL, check=True, timeout=15
         )
         try:
             return self.process.wait(timeout=10)

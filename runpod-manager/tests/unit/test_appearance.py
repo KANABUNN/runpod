@@ -5,6 +5,7 @@ import re
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import runpod_manager
 from runpod_manager.demo.runtime import DemoRuntime
@@ -60,6 +61,37 @@ class Saved(unittest.TestCase):
         self.assertIn("次回の起動には引き継げません", result["message"])
         self.assertEqual(result["state"]["appearance"], {"theme": "light", "saved": False})
         self.assertTrue(self.folder.is_file(), "もとからあったファイルを変えています")
+
+    def test_interrupted_while_saving(self) -> None:
+        """復元05：保存の途中で終了しても、前か新しい選択のどちらかで起動でき、次の保存で片付く"""
+        real = Path.write_text
+        for stop_at, expected in ((1, "light"), (2, "dark")):
+            with self.subTest(stop_at=stop_at):
+                appearance = Appearance(self.folder)
+                appearance.choose("light")
+                count = 0
+
+                def torn(path: Path, text: str, *, stop_at: int = stop_at, **options: str) -> int:
+                    nonlocal count
+                    count += 1
+                    if count < stop_at:
+                        return real(path, text, **options)
+                    real(path, text[: len(text) // 2], **options)
+                    raise KeyboardInterrupt
+
+                with mock.patch.object(Path, "write_text", torn), self.assertRaises(KeyboardInterrupt):
+                    appearance.choose("dark")
+                again = Appearance(self.folder)
+                self.assertEqual(again.theme, expected)
+                again.choose("dark")
+                self.assertEqual([path.name for path in self.folder.iterdir()], [FILE_NAME])
+
+    def test_volume_that_is_gone(self) -> None:
+        """復元04：ボリュームが外れていても、同じ名前の空のフォルダーを作らず、保存できないことを伝える"""
+        appearance = Appearance(self.folder / "manager")
+        appearance.choose("dark")
+        self.assertEqual(appearance.view(), {"theme": "dark", "saved": False})
+        self.assertFalse(self.folder.exists())
 
 
 class Page(unittest.TestCase):

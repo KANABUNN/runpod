@@ -1,7 +1,10 @@
 """画面の配色の選択。
 
-次回の起動へ引き継ぐため、このPCのファイルに `{"theme": "dark"}` のような1項目だけを残す。
+次回の起動へ引き継ぐため、ファイルに `{"theme": "dark"}` のような1項目だけを残す。
 入力した文章、選んだファイル、Podの状態は書かない。
+
+Podでは永続領域に置く。そこでは不可分な名前の変更を使えないため、控えを書いてから本体を書き、
+読み直して確かめる。
 """
 
 import contextlib
@@ -12,6 +15,8 @@ from typing import Any
 THEMES = {"auto": "自動", "light": "ライト", "dark": "ダーク"}
 DEFAULT_THEME = "auto"
 FILE_NAME = "appearance.json"
+# 本体を書いている途中で終了したときに、選択を失わないための控え。書き終えたら消す
+DRAFT_NAME = f"{FILE_NAME}.new"
 
 # index.html に書いてある、配色を決めていないときの目印
 _ROOT = '<html lang="ja" data-theme="auto">'
@@ -51,24 +56,30 @@ class Appearance:
         """読めない、壊れている、知らない値のときは「自動」にする。"""
         if self._folder is None:
             return DEFAULT_THEME
-        try:
-            data = json.loads((self._folder / FILE_NAME).read_text(encoding="utf-8"))
-        except (OSError, ValueError, RecursionError):
-            return DEFAULT_THEME
-        theme = data.get("theme") if isinstance(data, dict) else None
-        return theme if isinstance(theme, str) and theme in THEMES else DEFAULT_THEME
+        return _read(self._folder / FILE_NAME) or _read(self._folder / DRAFT_NAME) or DEFAULT_THEME
 
     def _save(self) -> bool:
         if self._folder is None:
             return False
-        # 書いている途中で終了しても、前の内容が壊れないように置き換える
-        draft = self._folder / f"{FILE_NAME}.new"
         try:
-            self._folder.mkdir(parents=True, exist_ok=True)
-            draft.write_text(json.dumps({"theme": self.theme}) + "\n", encoding="utf-8")
-            draft.replace(self._folder / FILE_NAME)
+            # 1つ上のフォルダーは作らない。ボリュームが外れたあとの、同じ名前の空の場所に書かないため
+            self._folder.mkdir(exist_ok=True)
+            for name in (DRAFT_NAME, FILE_NAME):
+                (self._folder / name).write_text(json.dumps({"theme": self.theme}) + "\n", encoding="utf-8")
         except OSError:
-            with contextlib.suppress(OSError):
-                draft.unlink(missing_ok=True)
             return False
+        if _read(self._folder / FILE_NAME) != self.theme:
+            return False
+        with contextlib.suppress(OSError):
+            (self._folder / DRAFT_NAME).unlink()
         return True
+
+
+def _read(path: Path) -> str | None:
+    """読めない、壊れている、知らない値のときは None。"""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return None
+    theme = data.get("theme") if isinstance(data, dict) else None
+    return theme if isinstance(theme, str) and theme in THEMES else None

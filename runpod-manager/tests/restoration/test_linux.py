@@ -1,0 +1,439 @@
+"""Linuxでの通し試験。
+
+`Screens` のほかは、専用の名前空間の中で動かす。ネットワークがなく、復元元と一時領域に
+本物のマウントを使えるので、Podと同じ入口（restore.sh）を、予行演習の指定なしで呼べる。
+"""
+
+import http.client
+import json
+import os
+import re
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from urllib.parse import quote
+
+from restore import processes
+from restore.area import Area, remove
+from restore.kit import Kit
+from restore.services import ask
+from tests.e2e.cdp import Chrome
+from tests.restoration.lab_screen import LabScreen
+from tests.restoration.linux import on_linux
+from tests.restoration.support import (
+    DOWNLOADS, MENUS, NOTE_CODE, NOTE_OUTPUT, TEXT, Result, fact, folder_size, killed_at, newest_record, run, shot,
+)  # fmt: skip
+from tests.restoring import MIB, free_port, snapshot
+
+LABEL = "WSL"
+PLACE = re.compile(r"/tmp/runpod-manager-restore-[0-9A-Za-z_-]+")
+
+
+def mount(folder: Path, *options: str) -> None:
+    """専用の名前空間の中だけの、メモリー上のディスク。"""
+    subprocess.run(["mount", "-t", "tmpfs", "-o", ",".join(options), "tmpfs", str(folder)], check=True)
+
+
+def remount(folder: Path, mode: str) -> None:
+    """`mode` は ro か rw。"""
+    subprocess.run(["mount", "-o", f"remount,bind,{mode},noexec,nosuid", str(folder)], check=True)
+
+
+def unmount(folder: Path) -> None:
+    subprocess.run(["umount", str(folder)], check=True)
+
+
+@unittest.skipUnless(sys.platform == "linux", "専用の名前空間の中で動かす試験")
+class InNamespace(unittest.TestCase):
+    """`workspace` は本物のマウント。実行ファイルを直接動かせない設定にしておく。"""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        # 専用の名前空間の外で動かすと、PCのマウントを変えてしまう
+        if os.getpid() != 1 or [name for _, name in socket.if_nameindex()] != ["lo"]:
+            raise unittest.SkipTest("専用の名前空間の外では実行しない")
+        subprocess.run(["ip", "link", "set", "lo", "up"], check=True)
+        cls.root = Path(tempfile.mkdtemp(prefix="runpod-manager-restore-"))
+        cls.addClassCleanup(remove, cls.root)
+        cls.workspace = cls.root / "workspace"
+        cls.workspace.mkdir()
+        mount(cls.workspace, "size=600m", "noexec", "nosuid")
+        cls.addClassCleanup(unmount, cls.workspace)
+        cls.temporary = cls.root / "opt ai"
+        cls.area = Area(cls.temporary)
+        cls.kit = Kit(cls.workspace)
+        # 準備も、Linuxの上で、接続せずにできることを確かめる
+        done = run([
+            sys.executable, "-B", "-m", "prepare", "--to", str(cls.workspace), "--downloads", str(DOWNLOADS), "--offline",
+        ])  # fmt: skip
+        if done.code:
+            raise AssertionError(done.text)
+        cls.volume_id = re.search(r"識別番号 +(\S+)", done.text).group(1)
+        [release] = cls.kit.releases()
+        cls.release = release.name
+        (cls.kit.models / "ダミー モデル.safetensors").write_bytes(b"model" * 1000)
+        cls.addClassCleanup(cls.stop)
+
+    @classmethod
+    def command(cls, name: str, *more: str, **changed: str) -> list[str]:
+        options = {
+            "persistent": str(cls.workspace), "temporary": str(cls.temporary), "volume-id": cls.volume_id,
+        } | {key.replace("_", "-"): value for key, value in changed.items()}  # fmt: skip
+        given = [part for key, value in options.items() for part in (f"--{key}", value)]
+        return ["sh", str(cls.kit.setup / "restore.sh"), name, *more, *given]
+
+    @classmethod
+    def call(cls, name: str, *more: str, **changed: str) -> Result:
+        return run(cls.command(name, *more, **changed))
+
+    @classmethod
+    def stop(cls) -> None:
+        if cls.area.root.exists() and cls.area.inspect():
+            done = cls.call("stop")
+            if done.code:
+                raise AssertionError(done.text)
+        if left := processes.running_in(cls.root):
+            raise AssertionError(f"終了しない処理：{left}")
+
+    def assert_explained(self, done: Result, *expected: str) -> None:
+        self.assertEqual(done.code, 1, done.text)
+        for part in ("中止しました。", "失敗した工程", "原因", "影響", "次の操作", *expected):
+            self.assertIn(part, done.text)
+        self.assertNotIn("Traceback", done.text)
+
+    def ports(self) -> dict[str, int]:
+        return {
+            path.stem: json.loads(path.read_text(encoding="utf-8"))["port"] for path in self.area.run.glob("*.json")
+        }
+
+    def ask_lab(self, method: str, path: str, body: object = None) -> object:
+        connection = http.client.HTTPConnection("127.0.0.1", self.ports()["jupyterlab"], timeout=30)
+        try:
+            token = (self.area.run / "jupyterlab-token").read_text(encoding="ascii")
+            headers = {"Authorization": f"token {token}", "Content-Type": "application/json"}
+            connection.request(method, path, None if body is None else json.dumps(body), headers)
+            response = connection.getresponse()
+            data = response.read()
+            self.assertLess(response.status, 400, data[:300])
+            return json.loads(data) if data else None
+        finally:
+            connection.close()
+
+
+class Isolated(InNamespace):
+    """1から順に、続きとして行う。"""
+
+    def test_1_first_start(self) -> None:
+        """復元01：ネットワークのないLinuxで、書き込めないボリュームから、日本語の管理画面とJupyterLabを復元できる"""
+        before = snapshot(self.workspace)
+        remount(self.workspace, "ro")
+        done = self.call("start")
+        self.assertEqual(done.code, 0, done.text)
+        self.assertRegex(done.text, r"合格 +復元元の接続 .*（tmpfs）")
+        self.assertRegex(done.text, r"未確認 +GPU")
+        self.assertRegex(done.text, r"合格 +フォントの検索 +日本語には Source Han Sans JP が選ばれる")
+        self.assertRegex(done.text, r"合格 +メニューの訳文 +ファイル、編集、表示")
+        record = newest_record(self.area.logs)
+        fact(f"{LABEL}／初回の復元と起動", f"{record['seconds']:.1f}秒")
+        for step in record["steps"]:
+            fact(f"{LABEL}／初回の内訳／{step['name']}", f"{step['seconds']:.1f}秒")
+        count, size = folder_size(self.temporary)
+        fact(f"{LABEL}／復元後の一時領域", f"{size / MIB:,.0f} MiB（{count:,}ファイル）")
+        needed = self.kit.manifest(self.kit.releases()[0]).targets["linux-x86_64"].needed_bytes
+        fact(f"{LABEL}／必要な空き容量の見込み", f"{needed / MIB:,.0f} MiB")
+        self.assertLess(size, needed)
+        page = ask(self.ports()["manager"], "GET", "/")[1].decode()
+        self.assertIn('<html lang="ja"', page)
+        state = json.loads(ask(self.ports()["manager"], "GET", "/api/state")[1])
+        self.assertEqual({service["state"] for service in state["services"]}, {"stopped"})
+        self.assertEqual(snapshot(self.workspace), before)
+
+    def test_2_only_this_machine(self) -> None:
+        """復元07：どちらも127.0.0.1だけで待ち受ける。設定や記録は、一時領域の外に作らない"""
+        listening = []
+        for table in ("/proc/net/tcp", "/proc/net/tcp6"):
+            for line in Path(table).read_text().splitlines()[1:]:
+                fields = line.split()
+                if fields[3] == "0A":
+                    listening.append(fields[1].split(":")[0])
+        self.assertGreaterEqual(len(listening), 2)
+        self.assertEqual(set(listening), {"0100007F"})
+        # 名前空間の中では管理者として動くため、利用者のフォルダーは HOME で分かる
+        home = Path(os.environ["HOME"])
+        self.assertFalse([name for name in (".jupyter", ".ipython", ".local/share/jupyter") if (home / name).exists()])
+
+    def test_3_japanese_files(self) -> None:
+        """復元06：日本語名と空白を含むファイルを、JupyterLabから保存して読み直せる"""
+        name = "日本語 メモ（試験）.txt"
+        path = f"/api/contents/{quote(name)}"
+        self.ask_lab("PUT", path, {"type": "file", "format": "text", "content": TEXT})
+        self.assertEqual((self.area.notebooks / name).read_text(encoding="utf-8"), TEXT)
+        self.assertEqual(self.ask_lab("GET", path)["content"], TEXT)
+        self.assertIn(name, [entry["name"] for entry in self.ask_lab("GET", "/api/contents/")["content"]])
+
+    def test_4_again(self) -> None:
+        """復元03：そのまま再実行しても、導入し直さず、2つ目を起動しない"""
+        before = {pid: processes.started(pid) for pid in processes.running_in(self.area.versions_folder)}
+        done = self.call("start")
+        self.assertEqual(done.code, 0, done.text)
+        self.assertEqual(done.text.count("起動済み"), 2, done.text)
+        self.assertEqual({pid: processes.started(pid) for pid in processes.running_in(self.area.versions_folder)}, before)
+        fact(f"{LABEL}／そのままの再実行", f"{newest_record(self.area.logs)['seconds']:.1f}秒")
+
+    def test_5_recreated(self) -> None:
+        """復元02：一時領域がなくなっても、同じ一式から同じものを復元できる。設定とモデルは変わらない"""
+        remount(self.workspace, "rw")
+        connection = http.client.HTTPConnection("127.0.0.1", self.ports()["manager"], timeout=10)
+        connection.request("POST", "/api/appearance", '{"theme": "dark"}', {"Content-Type": "application/json"})
+        self.assertEqual(connection.getresponse().status, 200)
+        connection.close()
+        before = snapshot(self.workspace)
+        self.assertEqual(json.loads((self.kit.settings / "manager/appearance.json").read_text()), {"theme": "dark"})
+        first = self.area.version(self.release).record["files"]
+        self.stop()
+        remove(self.temporary)
+        done = self.call("start")
+        self.assertEqual(done.code, 0, done.text)
+        fact(f"{LABEL}／一時領域を空にしてからの復元と起動", f"{newest_record(self.area.logs)['seconds']:.1f}秒")
+        self.assertEqual(self.area.version(self.release).record["files"], first, "1回目と違うものができています")
+        state = json.loads(ask(self.ports()["manager"], "GET", "/api/state")[1])
+        self.assertEqual(state["appearance"]["theme"], "dark")
+        self.assertEqual(snapshot(self.workspace), before)
+
+    def test_6_stop(self) -> None:
+        """復元07：終了すると、起動した処理も合言葉も残らない"""
+        done = self.call("stop")
+        self.assertEqual(done.code, 0, done.text)
+        self.assertEqual(processes.running_in(self.root), [])
+        self.assertEqual(list(self.area.run.iterdir()), [])
+
+
+class Faults(InNamespace):
+    def keep_volume(self) -> None:
+        """この試験が終わるまで、永続領域が変わらないことも確かめる。"""
+        before = snapshot(self.workspace)
+        self.addCleanup(lambda: self.assertEqual(snapshot(self.workspace), before, "永続領域が変わっています"))
+
+    def refused(self, *expected: str, command: list[str] | None = None, **changed: str) -> None:
+        before = snapshot(self.workspace)
+        self.assert_explained(run(command) if command else self.call("start", **changed), *expected)
+        self.assertEqual(snapshot(self.workspace), before)
+        self.assertFalse(self.temporary.exists(), "一時領域を作っています")
+
+    def test_1_wrong_places(self) -> None:
+        """復元04：接続されていない・空・読み取り不能・別のボリュームを区別し、書き込みを始めない"""
+        missing, plain, empty = self.root / "ない", self.root / "未接続", self.root / "空の ボリューム"
+        self.refused("見つかりません", persistent=str(missing))
+        self.assertFalse(missing.exists())
+        # 接続に失敗すると、マウント先には普通のフォルダーが残る。中に似たものがあっても使わない
+        plain.mkdir()
+        (plain / "setup").mkdir()
+        self.refused("マウントされていません", persistent=str(plain))
+        empty.mkdir()
+        mount(empty, "size=1m")
+        try:
+            self.refused("空のフォルダー", persistent=str(empty))
+        finally:
+            unmount(empty)
+        self.refused("識別番号が、指定と違います", volume_id="aaaa-bbbb-cccc")
+        # 名前空間の管理者は権限の設定に関係なく読めるため、その能力を外して実行する
+        mode = self.kit.setup.stat().st_mode
+        limited = ["setpriv", "--bounding-set=-all", "--inh-caps=-all", *self.command("check")[2:]]
+        restorer = self.root / "restore.pyz"
+        restorer.write_bytes((self.kit.releases_folder / self.release / "restore.pyz").read_bytes())
+        limited[3:3] = [sys.executable, "-I", str(restorer)]
+        self.assertEqual(run(limited).code, 0, "能力を外しただけで失敗しています")
+        self.kit.setup.chmod(0)
+        try:
+            done = run(limited)
+        finally:
+            self.kit.setup.chmod(mode)
+        self.assert_explained(done, "ありますが、読み取れません", "Permission denied")
+        self.refused_nothing_left()
+
+    def refused_nothing_left(self) -> None:
+        self.assertFalse(self.temporary.exists(), "一時領域を作っています")
+
+    def test_2_small_disk(self) -> None:
+        """復元05：本当に空きの少ないディスクでは、復元を始める前に、必要な量と空きを示して止まる"""
+        self.keep_volume()
+        self.temporary.mkdir()
+        mount(self.temporary, "size=300m")
+        try:
+            self.assert_explained(self.call("start"), "空きが足りません", "空きは 300 MiB")
+            self.assertEqual(list(self.temporary.iterdir()), [])
+        finally:
+            unmount(self.temporary)
+            self.temporary.rmdir()
+
+    def test_3_disk_becomes_full(self) -> None:
+        """復元05：展開と導入の途中でディスクがいっぱいになっても、半端な版を起動せず、空きを作れば復元できる"""
+        self.keep_volume()
+        self.temporary.mkdir()
+        mount(self.temporary, "size=700m")
+        try:
+            for stage, room in (("展開", 60), ("JupyterLabと日本語パックの導入", 60)):
+                with self.subTest(stage=stage):
+                    done = self.fill_during(stage, room)
+                    self.assert_explained(done, "空きがなくなりました", stage)
+                    self.assertEqual(self.area.versions(), [])
+                    self.assertEqual(list(self.area.versions_folder.iterdir()), [], "途中のものが残っています")
+            done = self.call("start")
+            self.assertEqual(done.code, 0, done.text)
+        finally:
+            self.stop()
+            unmount(self.temporary)
+            self.temporary.rmdir()
+
+    def fill_during(self, stage: str, room: int) -> Result:
+        """`stage` が始まったら、空きが `room` MiB になるまで、別のファイルでディスクを埋める。
+
+        埋めている間に次の工程へ進まないように、復元処理は止めておく。
+        """
+        filler = self.temporary / "logs" / "ほかのソフトのファイル"
+        started = time.perf_counter()
+        process = subprocess.Popen(
+            self.command("start"), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True,
+        )  # fmt: skip
+        shown = []
+        for line in iter(lambda: process.stdout.read(1), ""):
+            shown.append(line)
+            if not filler.exists() and f"  {stage}" in "".join(shown).split("復元\n")[-1]:
+                os.killpg(process.pid, signal.SIGSTOP)
+                free = os.statvfs(self.temporary)
+                left = free.f_bavail * free.f_frsize - room * MIB
+                with filler.open("wb") as file:
+                    os.posix_fallocate(file.fileno(), 0, max(left, 1))
+                os.killpg(process.pid, signal.SIGCONT)
+        process.wait()
+        process.stdout.close()
+        filler.unlink()
+        return Result(process.returncode, "".join(shown), time.perf_counter() - started)
+
+    def test_4_read_only_area(self) -> None:
+        """復元05：一時領域に書き込めなければ、場所と原因を示して止まる"""
+        self.keep_volume()
+        self.temporary.mkdir()
+        mount(self.temporary, "size=700m", "ro")
+        try:
+            self.assert_explained(self.call("start"), "書き込めません", "Read-only file system")
+        finally:
+            unmount(self.temporary)
+            self.temporary.rmdir()
+
+    def test_5_damage(self) -> None:
+        """復元05：配布物が途中で切れていたり、1文字だけ違ったりすれば、使わずに止まる。元に戻せば復元できる"""
+        packages = self.kit.releases_folder / self.release / "packages-linux-x86_64.zip"
+        data = packages.read_bytes()
+        packages.write_bytes(data[:-1000])
+        self.refused("packages-linux-x86_64.zip", "一覧表と一致しません")
+        middle = len(data) // 2
+        packages.write_bytes(data[:middle] + bytes([data[middle] ^ 1]) + data[middle + 1 :])
+        # 大きさが同じなので、点検は通る。取り込みながらの照合で見つける
+        before = snapshot(self.workspace)
+        self.assert_explained(self.call("start"), "packages-linux-x86_64.zip", "ハッシュ値が違います")
+        self.assertEqual(snapshot(self.workspace), before)
+        self.assertEqual(self.area.versions(), [])
+        packages.write_bytes(data)
+        self.assertEqual(self.call("check").code, 0)
+
+
+class Interrupted(InNamespace):
+    def test_killed_and_retried(self) -> None:
+        """復元05：展開中の強制終了と、導入中のCtrl+Cの後、半端な版を起動せず、次の実行で復元できる"""
+        before = snapshot(self.workspace)
+        killed_at(self.command("start"), "展開", 0.3, group=signal.SIGKILL)
+        self.check_nothing_is_used()
+        shown = killed_at(self.command("start"), "JupyterLabと日本語パックの導入", 1.0, group=signal.SIGINT)
+        self.assertIn("中断しました。途中のものは使われません。", shown)
+        self.assertNotIn("Traceback", shown)
+        self.check_nothing_is_used()
+        done = self.call("start")
+        self.assertEqual(done.code, 0, done.text)
+        self.assertEqual(snapshot(self.workspace), before)
+        self.assertEqual(list(self.area.work.iterdir()), [])
+
+    def check_nothing_is_used(self) -> None:
+        self.assertEqual(self.area.versions(), [])
+        status = self.call("status")
+        self.assertEqual(status.text.count("停止中"), 2, status.text)
+        self.assert_explained(self.call("switch", self.release), "すぐに使える版")
+
+
+class Screens(unittest.TestCase):
+    """Linuxで動く管理画面とJupyterLabを、WindowsのChromeで開いて操作する。"""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.folder = run(on_linux("mktemp", "-d", "/tmp/runpod-manager-restore-XXXXXXXX")).text.strip()
+        if not PLACE.fullmatch(cls.folder):
+            raise AssertionError(f"作業用のフォルダーを作れません：{cls.folder}")
+        cls.addClassCleanup(cls.clean)
+        cls.ports = {"manager_port": free_port(), "jupyter_port": free_port()}
+        subprocess.run(
+            on_linux("tee", f"{cls.folder}/rehearsal.json"), input=json.dumps(cls.ports).encode(), check=True,
+            stdout=subprocess.DEVNULL,
+        )  # fmt: skip
+        done = cls.rehearse("prepare", "--offline")
+        if done.code:
+            raise AssertionError(done.text)
+        cls.chrome = Chrome()
+        cls.addClassCleanup(cls.chrome.close)
+
+    @classmethod
+    def rehearse(cls, name: str, *more: str) -> Result:
+        return run(on_linux("python3", "-B", "-X", "utf8", "-m", "rehearsal", name, *more, "--folder", cls.folder))
+
+    @classmethod
+    def clean(cls) -> None:
+        stopped = cls.rehearse("stop")
+        assert PLACE.fullmatch(cls.folder)
+        removed = run(on_linux("rm", "-rf", "--", cls.folder))
+        if stopped.code or removed.code:
+            raise AssertionError(f"後片付けが終わっていません：{stopped.text}{removed.text}")
+
+    def wait_until_reachable(self, port: int) -> None:
+        """WSLの中で待ち受けが始まってから、Windowsから届くようになるまでに、1秒ほどかかる。"""
+        end = time.monotonic() + 15
+        while True:
+            try:
+                return socket.create_connection(("127.0.0.1", port), timeout=5).close()
+            except OSError:
+                self.assertLess(time.monotonic(), end, f"WSLのポート {port} に、Windowsから届きません")
+                time.sleep(0.2)
+
+    def test_japanese_screens(self) -> None:
+        """復元06：Linuxに復元した管理画面とJupyterLabが日本語で開き、日本語名のファイルを保存して開き直せる"""
+        done = self.rehearse("start")
+        self.assertEqual(done.code, 0, done.text)
+        for port in self.ports.values():
+            self.wait_until_reachable(port)
+        page = self.chrome.new_page()
+        page.goto(f"http://127.0.0.1:{self.ports['manager_port']}/")
+        page.wait("document.querySelector('#main h1')")
+        self.assertIn("デモ・実機未接続", page.evaluate("document.body.innerText"))
+        found = run(on_linux("cat", f"{self.folder}/temporary/run/jupyterlab-token")).text
+        lab = LabScreen(self.chrome.new_page(), f"http://127.0.0.1:{self.ports['jupyter_port']}/lab?token={found}")
+        lab.open()
+        self.assertEqual(lab.menus, MENUS)
+        name, note = "日本語 メモ（試験）.txt", "日本語 ノート 1.ipynb"
+        lab.new_from_launcher("テキストファイル")
+        lab.write_text(TEXT)
+        lab.save_as(name)
+        saved = run(on_linux("cat", f"{self.folder}/temporary/notebooks/{name}")).text
+        self.assertEqual(saved, TEXT)
+        lab.close_tab()
+        lab.open_file(name)
+        lab.wait_for_text(TEXT)
+        lab.new_from_launcher("Python 3 (ipykernel)")
+        self.assertEqual(lab.run_cell(NOTE_CODE), NOTE_OUTPUT)
+        lab.save_as(note)
+        shot(lab.page, "57-restored-jupyterlab-linux.png")
+        lab.close_tab()
+        lab.open_file(note)
+        self.assertEqual(lab.outputs(), NOTE_OUTPUT)
