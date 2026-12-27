@@ -115,10 +115,15 @@ class Recorder(unittest.TestResult):
 
     def _failed(self, test: Any, error: Any) -> None:
         if isinstance(error[1], ChromeUnavailable):
-            self._outcome, self._detail = "blocked", str(error[1])
+            self._not_confirmed("blocked", str(error[1]))
             return
         self._outcome = "failed"
         self._detail += f"{test}\n" + "".join(traceback.format_exception(*error)[-3:])
+
+    def _not_confirmed(self, outcome: str, reason: str) -> None:
+        """確かめられなかった理由を残す。同じ試験で先に見つけた不合格は、隠さない。"""
+        if self._outcome != "failed":
+            self._outcome, self._detail = outcome, reason
 
     def addFailure(self, test: Any, err: Any) -> None:
         if isinstance(test, unittest.TestCase):
@@ -133,8 +138,10 @@ class Recorder(unittest.TestResult):
             self._failed(subtest, err)
 
     def addSkip(self, test: Any, reason: str) -> None:
-        self._outcome, self._detail = "skipped", reason
-        if not isinstance(test, unittest.TestCase):
+        if isinstance(test, unittest.TestCase):
+            self._not_confirmed("skipped", reason)
+        else:
+            self._outcome, self._detail = "skipped", reason
             self._write(str(test), f"{test}：{reason}", 0)
 
     def _outside_test(self, test: Any, error: Any) -> None:

@@ -20,7 +20,7 @@ from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import SplitResult, urlsplit
 
 BLOCK_EXTERNAL = "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1"
 START_SECONDS = 30
@@ -54,6 +54,13 @@ class WebSocket:
         except OSError as error:
             raise ChromeUnavailable(f"Chromeの操作用の接続を開けません：{error}") from error
         self._buffer = b""
+        try:
+            self._shake_hands(parts)
+        except BaseException:
+            self.close()  # つながりきらなかったときも、開いた接続を残さない
+            raise
+
+    def _shake_hands(self, parts: SplitResult) -> None:
         key = base64.b64encode(os.urandom(16)).decode()
         self._write(
             (
@@ -250,8 +257,12 @@ class Page:
         self._ws = connection
         self._id = 0
         self.events: list[dict[str, Any]] = []
-        for domain in ("Page", "Runtime", "Network", "DOM", "Log"):
-            self.call(f"{domain}.enable")
+        try:
+            for domain in ("Page", "Runtime", "Network", "DOM", "Log"):
+                self.call(f"{domain}.enable")
+        except BaseException:
+            connection.close()
+            raise
 
     def call(self, method: str, **params: Any) -> dict[str, Any]:
         self._id += 1
@@ -265,8 +276,10 @@ class Page:
             self.events.append(message)
 
     def close(self) -> None:
-        self.call("Page.close")
-        self._ws.close()
+        try:
+            self.call("Page.close")
+        finally:
+            self._ws.close()
 
     # --- 表示 ---------------------------------------------------------
 
