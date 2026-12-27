@@ -486,6 +486,17 @@ class T11Requests(DetailTest):
         self.assertEqual(self.chosen("image-size"), "square")
 
 
+class ClickWhileMoving(DetailTest):
+    def test_place_is_decided_again(self) -> None:
+        """試験の道具は、押す場所を決めた直後に画面が動いたら、決め直してから押す"""
+        self.show(FORMS["image_new"], "detail")
+        self.screen.page.evaluate(
+            "addEventListener('scroll', () => setTimeout(() => { scrollTo(0, 0); window.moved = true; }), { once: true })"
+        )
+        self.screen.choose("image-size", "portrait")
+        self.assertTrue(self.screen.page.evaluate("window.moved"), "画面が動く状況になっていません")
+
+
 class T11Sending(DetailTest):
     def test_both_views_send_the_same(self) -> None:
         """T11：5つの用途とも、同じ条件なら、簡易と詳細のどちらから実行しても同じ値を送る"""

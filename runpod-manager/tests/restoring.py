@@ -37,6 +37,8 @@ from restore.services import Services
 
 TARGETS = ("linux-x86_64", "windows-amd64")
 MIB = 1024 * 1024
+# Windowsの「全員」を表す番号。環境変数の USERNAME は、実際に動かしているアカウントと違うことがあるため、使わない
+EVERYONE = "*S-1-1-0"
 
 
 def free_port() -> int:
@@ -54,27 +56,39 @@ def snapshot(folder: Path) -> dict[str, tuple[int, str]]:
     }
 
 
+def _can_read(path: Path) -> bool:
+    try:
+        os.listdir(path) if path.is_dir() else path.read_bytes()
+    except PermissionError:
+        return False
+    return True
+
+
 @contextlib.contextmanager
 def unreadable(path: Path) -> Iterator[None]:
-    """ファイルかフォルダーから、読み取りの権限を実際に外す。使うのは、試験が作ったものだけ。"""
-    if os.name == "nt":
-        who = f"{os.environ['USERDOMAIN']}\\{os.environ['USERNAME']}"
-        scope = "(OI)(CI)" if path.is_dir() else ""
-        off, on = ["/deny", f"{who}:{scope}(RD)"], ["/remove:d", who]
-        subprocess.run(["icacls", str(path), *off], check=True, capture_output=True)
-        try:
-            yield
-        finally:
-            subprocess.run(["icacls", str(path), *on], check=True, capture_output=True)
-        return
-    if os.geteuid() == 0:
-        raise unittest.SkipTest("管理者として動いていて、権限を外しても読めてしまう")
+    """ファイルかフォルダーから、読み取りの権限を実際に外す。使うのは、試験が作ったものだけ。
+
+    外したつもりで読めるままだと、試験の準備の失敗が、製品の誤りに見えてしまう。読めないことを確かめてから渡し、
+    読めてしまう環境では、理由を示して対象外にする。
+    """
+
+    def icacls(*change: str) -> None:
+        subprocess.run(["icacls", str(path), *change], check=True, capture_output=True)
+
     mode = path.stat().st_mode
-    path.chmod(0)
+    if os.name == "nt":
+        icacls("/deny", f"{EVERYONE}:{'(OI)(CI)' if path.is_dir() else ''}(RD)")
+    else:
+        path.chmod(0)
     try:
+        if _can_read(path):
+            raise unittest.SkipTest("権限を外しても読めてしまう環境（管理者として動いているときなど）")
         yield
     finally:
-        path.chmod(mode)
+        if os.name == "nt":
+            icacls("/remove:d", EVERYONE)
+        else:
+            path.chmod(mode)
 
 
 def make_tar(files: dict[str, bytes], links: dict[str, str] | None = None) -> bytes:

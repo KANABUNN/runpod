@@ -58,8 +58,14 @@ _TARGET = """
   if (el.matches('input')) el = el.closest('label') ?? el;
   el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
   await new Promise((resolve) => requestAnimationFrame(resolve));
-  const box = el.getBoundingClientRect();
-  const [x, y] = [box.left + box.width / 2, box.top + box.height / 2];
+  const center = () => {
+    const box = el.getBoundingClientRect();
+    return [box.left + box.width / 2, box.top + box.height / 2];
+  };
+  const [x, y] = center();
+  // 直前の操作が予約した移動（初期値に戻した欄へ移るなど）を、先に終わらせる。動いたら、押す場所を決め直す
+  await new Promise((resolve) => setTimeout(resolve));
+  if (String(center()) !== `${x},${y}`) return { problem: '動いている途中です' };
   const hit = document.elementFromPoint(x, y);
   if (!hit || !(el.contains(hit) || hit.contains(el) && hit.matches('label')))
     return { problem: `ほかの部品に覆われています（${hit?.className ?? 'なし'}）` };
