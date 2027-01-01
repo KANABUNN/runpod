@@ -40,9 +40,11 @@ TIMED = {
     "docker": f"{_DOCKER}.WithoutPython",
 }
 OTHERS = {
-    "windows": [f"{_WINDOWS}.{name}" for name in ("Faults", "Interrupted", "InterruptedLate", "BrokenUpdate", "Reset")],
-    "linux": [f"{_LINUX}.{name}" for name in ("Faults", "Interrupted", "Screens")],
-    "docker": [f"{_DOCKER}.AtStartup"],
+    "windows": [
+        f"{_WINDOWS}.{name}" for name in ("Faults", "Interrupted", "InterruptedLate", "BrokenUpdate", "Reset", "ChatMode")
+    ],
+    "linux": [f"{_LINUX}.{name}" for name in ("Faults", "Interrupted", "Screens", "ChatMode")],
+    "docker": [f"{_DOCKER}.{name}" for name in ("AtStartup", "Update")],
 }
 NAMES = {"windows": "Windows", "linux": "WSL", "docker": "Docker"}
 TITLES = {
@@ -53,6 +55,7 @@ TITLES = {
     "復元05": "容量不足・配布物の破損・処理中断",
     "復元06": "日本語表示",
     "復元07": "既存機能と隔離",
+    "第4回T11": "実モデル用の画面、会話AIの終了、前の版との行き来",
 }
 KINDS = """
 | 項目 | 区別 | 内容 |
@@ -63,7 +66,9 @@ KINDS = """
 | 一時ディスクが空になること | 模擬 | WindowsとWSLはフォルダーを空にする。Dockerはコンテナーを消して作り直す |
 | 容量不足 | Windowsは模擬、WSLは実際に発生 | WSLでは300 MiBのディスクと、途中で残りを埋めたディスクを使った |
 | 読み取り不能、破損、強制終了 | 実際に発生 | 権限を外す、ファイルを切り詰める・1文字変える、処理を強制終了する |
-| モデル | 模擬 | 名前と大きさだけのダミーのファイル |
+| モデル | 模擬 | 名前と大きさだけのダミーのファイル。会話の試験では、数KBの代わりのモデル |
+| 推論サーバー（llama-server） | 模擬 | 試験用の小さなサーバー。展開、起動、応答の確認、終了の手順は本番と同じ。返答は「模擬試験の返答」 |
+| 前の版（0.3.1） | 実物と同じソース | 基準コミットのソースと準備の処理で、手元で作ったもの。実機にある一式そのものではない |
 | GPU | 模擬 | 画面にはNVIDIA A40として表示する。実物は使っていない |
 """
 
@@ -75,7 +80,8 @@ UNTESTED = """## このPCでは確かめられないこと
 - 本物のGlobal Volume：読み取りの速さ、書き込みや一覧の反映の遅れ、`check` や `save-settings` の動き
 - 本物のPod：起動コマンドからの呼び出し、停止と再開、一時ディスクの実際の空き、使うイメージとの相性
 - GPU：NVIDIA A40として認識されることと、メモリーの容量。復元処理の `check` では調べないため、別に確かめる
-- CUDAを使うソフト
+- CUDAを使うソフト。本物の llama-server の起動、GPUへの読み込み、終了後のVRAMの解放
+- 本物のモデルの取得と、永続領域からの読み込み
 - 外から画面を開くための、Runpodの接続経路と認証
 """
 

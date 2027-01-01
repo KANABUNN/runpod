@@ -1,7 +1,7 @@
 import { h, tags } from '../lib/vdom.js';
 import { Icon } from './icons.js';
 import { EvacuationBadge } from './results.js';
-import { Button, DemoTag, Progress } from './ui.js';
+import { Button, ModeTag, Progress } from './ui.js';
 import {
   closeDialog,
   confirmEnd,
@@ -12,8 +12,9 @@ import {
   run,
   saveFiles,
 } from '../actions.js';
+import { startNewConversation } from '../conversation.js';
 import { forget, remember } from '../seen.js';
-import { service, store, update } from '../store.js';
+import { live, service, store, update } from '../store.js';
 import { bytes } from '../lib/format.js';
 
 const { dialog, div, h2, input, label, li, p, span, strong, ul } = tags;
@@ -44,7 +45,7 @@ function Dialog({ title, tone = 'plain', children, actions }) {
     div(
       { class: 'dialog-head' },
       h2({ id: 'dialog-title' }, title),
-      h(DemoTag),
+      h(ModeTag),
     ),
     div(
       { class: 'dialog-body', id: 'dialog-body' },
@@ -238,6 +239,79 @@ function EndDialog({ target: targetId }) {
   );
 }
 
+// 実モデル用。起動の途中でやめることも、返答を中断して終えることもできる
+function LiveEndDialog({ target: targetId }) {
+  const target = service(targetId);
+  const starting = target.state === 'starting';
+  const busy = target.active_jobs > 0;
+  const [title, action] = starting
+    ? [`「${target.name}」の起動をやめますか？`, '起動をやめる']
+    : busy
+      ? ['返答の途中です。中断して終了しますか？', '中断して終了する']
+      : [`「${target.name}」を終了しますか？`, 'AIを終了する'];
+  return h(
+    Dialog,
+    {
+      title,
+      actions: [
+        h(Back),
+        h(
+          Button,
+          {
+            variant: 'primary',
+            icon: 'end',
+            busy: isPending('ai/end'),
+            disabled: Boolean(target.end_reason),
+            onclick: () => confirmEnd(targetId, busy),
+            'data-act': 'confirm-end',
+          },
+          action,
+        ),
+      ],
+    },
+    ul(
+      { class: 'points' },
+      busy
+        ? h(Point, { icon: 'alert', tone: 'warn' }, '書いている途中の返答と、待っている質問を中断します。')
+        : null,
+      h(Point, { icon: 'end' }, 'この画面が起動した推論サーバーだけを終了し、VRAMが空いたことを確かめます。Podは停止しません。'),
+      h(Point, null, '会話と画像は、管理画面が動いている間だけ残ります。AIを起動し直すと、続きから使えます。'),
+      h(Point, { icon: 'meter', tone: 'cost' }, strong(null, store.meta.stop_notice)),
+    ),
+    target.end_reason ? p({ class: 'dialog-warning' }, target.end_reason) : null,
+  );
+}
+
+// --- 新しい会話（実モデル用） ---------------------------------------------
+
+function NewChatDialog({ conversation }) {
+  return h(
+    Dialog,
+    {
+      title: '新しい会話を始めますか？',
+      actions: [
+        h(Back),
+        h(
+          Button,
+          {
+            variant: 'primary',
+            icon: 'chat',
+            busy: isPending('chat/new'),
+            onclick: () => startNewConversation(conversation),
+            'data-act': 'confirm-new-chat',
+          },
+          '新しい会話を始める',
+        ),
+      ],
+    },
+    ul(
+      { class: 'points' },
+      h(Point, { icon: 'alert', tone: 'warn' }, 'いまの会話の履歴と画像を、Podのメモリーから消します。元には戻せません。'),
+      h(Point, null, '書きかけの入力と詳細設定は、そのまま残ります。'),
+    ),
+  );
+}
+
 // --- Podの停止 --------------------------------------------------------
 
 function StopDialog({ acknowledgedFor }) {
@@ -375,7 +449,13 @@ function ResetDialog() {
   );
 }
 
-const DIALOGS = { switch: SwitchDialog, end: EndDialog, stop: StopDialog, reset: ResetDialog };
+const DIALOGS = {
+  switch: SwitchDialog,
+  end: live ? LiveEndDialog : EndDialog,
+  'new-chat': NewChatDialog,
+  stop: StopDialog,
+  reset: ResetDialog,
+};
 
 export function DialogHost() {
   const current = store.ui.dialog;

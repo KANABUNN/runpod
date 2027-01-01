@@ -37,11 +37,16 @@ RESTORER = "restore.pyz"
 
 # 1つの環境に必要な部品。どれが欠けても復元しない
 PARTS = ("restorer", "manager", "japanese", "python", "packages")
+# 管理画面の種類。一覧表に書いていない版（0.3.1まで）には、デモしかない
+DEMO = "demo"
+GEMMA = "gemma"
+MODE_LABELS = {DEMO: "デモ・実機未接続", GEMMA: "実モデル用"}
 
 VOLUME_ID = re.compile(r"[0-9A-Za-z_-]{4,64}")
 RELEASE_NAME = re.compile(r"\d{4}-[0-9A-Za-z][0-9A-Za-z.+-]{0,40}")
 _FILE_NAME = re.compile(r"[0-9A-Za-z][0-9A-Za-z._+-]*")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
+_MODE = re.compile(r"[a-z][a-z0-9-]{0,20}")
 _ROW = re.compile(r"([0-9a-f]{64})  (\S+)")
 _END = re.compile(r"# end (\d+)")
 # これより大きい一覧表は、壊れているとみなす
@@ -85,6 +90,8 @@ class Manifest:
     components: tuple[tuple[str, str], ...]
     targets: dict[str, Target]
     parts: tuple[Part, ...]
+    # この版の管理画面で選べる種類
+    modes: tuple[str, ...] = (DEMO,)
 
     def parts_for(self, target: str) -> list[Part]:
         return [p for p in self.parts if p.target in (None, target)]
@@ -203,6 +210,7 @@ def read_manifest(release: str, data: bytes) -> Manifest:
             ),
             targets={k: _target(v) for k, v in _as(dict, row.get("targets"), "targets").items()},
             parts=tuple(_part(item) for item in _as(list, row.get("parts"), "parts")),
+            modes=tuple(_match(_MODE, mode, "modes") for mode in _as(list, row.get("modes", [DEMO]), "modes")),
         )
         if any(part.target not in (None, *manifest.targets) for part in manifest.parts):
             raise _Invalid("parts.target")

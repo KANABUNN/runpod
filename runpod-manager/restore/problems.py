@@ -265,6 +265,18 @@ def part_broken(release: str, file: str, detail: str) -> Problem:
     )
 
 
+def mode_not_available(release: str, mode: str) -> Problem:
+    return Problem(
+        "MODE_NOT_AVAILABLE",
+        RELEASE,
+        f"版 {release} の管理画面には、指定した種類（{mode}）がありません。",
+        (
+            "実モデル用の画面を使うには、0.4.0以降の版を指定してください。{me} status で、復元済みの版を確かめられます。",
+            "デモでよければ、--mode を付けずに、もう一度実行してください。",
+        ),
+    )
+
+
 # --- 一時領域と容量 -------------------------------------------------------
 
 
@@ -441,6 +453,19 @@ def notebooks_running(count: int) -> Problem:
         (
             "JupyterLabでノートブックを保存し、「カーネル」のメニューからカーネルを終了してから、"
             "もう一度実行してください。",
+            "終了してよければ、{me} stop を実行してから、もう一度実行してください。",
+        ),
+    )
+
+
+def ai_running(names: Iterable[str]) -> Problem:
+    return Problem(
+        "AI_RUNNING",
+        START,
+        f"続けるには管理画面を終了する必要がありますが、AIが動いています（{'、'.join(names)}）。"
+        "終了すると、画面の会話は消えます。",
+        (
+            "そのまま使い続けるときは、いまと同じ版と種類（--mode gemma）を指定してください。",
             "終了してよければ、{me} stop を実行してから、もう一度実行してください。",
         ),
     )

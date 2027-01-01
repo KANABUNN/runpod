@@ -5,10 +5,12 @@
 - `basis` は、初期値や範囲をどこから決めたか。資料に書かれていないものは「試作版の設定」とする。
 """
 
-from dataclasses import dataclass, field
+from collections.abc import Callable
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from .fields import (
+    AttachedField,
     Choice,
     ChoiceField,
     Field,
@@ -22,15 +24,18 @@ from .fields import (
     When,
     parse_file,
 )
+from .limits import CONTEXT_TOKENS, IMAGES
 
 __all__ = [
     "FORMS",
+    "LIVE_FORMS",
     "InputFile",
     "InvalidInput",
     "JobRequest",
     "SettingLine",
     "parse_file",
     "parse_job",
+    "parse_live_chat",
     "shorten",
 ]
 
@@ -160,6 +165,34 @@ CHAT = Form(
         ),
     ),
 )
+
+
+def _live(f: Field) -> Field:
+    """実モデル用の会話。項目、範囲、初期値は同じで、画像の中身を送ることと、文脈枠の説明が加わる。"""
+    if f.key == "images":
+        assert isinstance(f, FileField)
+        return AttachedField(
+            key=f.key,
+            label=f.label,
+            summary=f.summary,
+            detail=f"{IMAGES.text}画像、メッセージの順にAIへ渡します。"
+            "撮影時の向きの情報は反映しません。向きが違って見える写真は、回転して保存し直してから選んでください。",
+            original=f.original,
+            basis=f"渡す順番は{_GEMMA}による。大きさと枚数の上限は、この画面の設定。",
+            accept="image/jpeg,image/png",
+            many=IMAGES.count,
+            limits=IMAGES.describe(),
+        )
+    if f.key == "max_tokens":
+        return replace(
+            f,
+            detail=f"{f.detail}会話の基本指示、これまでの会話、画像、今回の入力、返答を合わせて、"
+            f"{CONTEXT_TOKENS:,}トークンに収める必要があります。収まらないときは、送る前にお知らせします。",
+        )
+    return f
+
+
+CHAT_LIVE = replace(CHAT, fields=tuple(_live(f) for f in CHAT.fields))
 
 
 # --- 音声読み上げ -----------------------------------------------------
@@ -743,6 +776,8 @@ SCORE = Form(
 FORMS: dict[str, Form] = {
     form.id: form for form in (CHAT, TTS, IMAGE_NEW, IMAGE_EDIT, MUSIC, SCORE)
 }
+# 実モデル用の画面で使う入力項目。つないでいないAIのものは渡さない
+LIVE_FORMS: dict[str, Form] = {CHAT_LIVE.id: CHAT_LIVE}
 
 
 # --- 依頼の受け付け ---------------------------------------------------
@@ -842,10 +877,24 @@ def parse_job(service: str, params: Any) -> JobRequest:
     if not isinstance(params, dict):
         raise InvalidInput("入力内容の形式が正しくありません。")
     form = _form_for(service, params)
-    values = form.read(params)
+    return _request(form, form.read(params))
+
+
+def parse_live_chat(params: Any, attached: Callable[[list[str]], list[Any]]) -> JobRequest:
+    """実モデル用の会話。`attached` は、受付番号から、検査済みの画像を選んだ順に取り出す。"""
+    if not isinstance(params, dict):
+        raise InvalidInput("入力内容の形式が正しくありません。")
+    values = CHAT_LIVE.read(params)
+    values["images"] = attached(values["images"])
+    return _request(CHAT_LIVE, values)
+
+
+def _request(form: Form, values: dict[str, Any]) -> JobRequest:
     kind, title, heading, parts = _SUMMARIES[form.id](values)
     settings = form.lines(values)
     changed = sum(line.changed for line in settings)
     if changed:
         parts.append(f"詳細設定の変更 {changed}件")
-    return JobRequest(service, kind, title, f"{heading}（{'、'.join(parts)}）", values, settings)
+    return JobRequest(
+        form.service, kind, title, f"{heading}（{'、'.join(parts)}）", values, settings
+    )

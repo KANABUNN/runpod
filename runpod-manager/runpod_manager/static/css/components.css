@@ -949,7 +949,8 @@ input[type="checkbox"]:not([role="switch"]) {
   background: var(--warn-soft);
 }
 
-.point-cost .icon {
+.point-cost .icon,
+.point-warn .icon {
   color: var(--warn);
 }
 

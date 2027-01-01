@@ -1,5 +1,10 @@
 // 画面側の状態。サーバーから届いた最新の状態と、入力途中の内容だけを持つ。
 
+// 管理画面を起動したときのモード。ページを受け取った時点で決まり、画面から変える方法はない。
+// 別のモードで起動し直されたら、ページごと読み込み直す（api.js）
+export const MODE = document.documentElement.dataset.mode ?? 'demo';
+export const live = MODE === 'gemma';
+
 // 1つの用途の入力。読み書きは forms.js で行う
 const emptyForm = () => ({
   values: {}, // 変えた項目だけを、入力欄の内容のまま持つ
@@ -27,6 +32,10 @@ export const store = {
     settings: null,
     chatPreviews: new Map(), // 送信済みの添付画像。このタブの中だけで表示する
     sending: new Set(), // 会話で送っている途中の添付画像。応答が届くまでの間だけ持つ
+    // ここから3つは、実モデル用の会話だけで使う
+    session: crypto.randomUUID(), // このタブの番号。送った画像を、ほかのタブから使えないようにする
+    sent: new Map(), // 送った質問の画像。このタブの中だけで持ち、表示と「入力欄に戻す」に使う
+    attempt: null, // 送っている途中か、受け付けられたかを確かめられていない送信
     leftOut: null, // 枚数の上限に収まらず、会話に添付しなかった画像
     // 用途ごとに、詳細を開いているか
     detail: { chat: false, tts: false, image: false, music: false, score: false },

@@ -2,7 +2,7 @@ import { h, tags } from '../lib/vdom.js';
 import { Icon } from '../components/icons.js';
 import { AiBadge, Button, LinkButton, Note, Progress } from '../components/ui.js';
 import { isPending, openDialog, recover, requestStart } from '../actions.js';
-import { isKnown, store } from '../store.js';
+import { isKnown, live, store } from '../store.js';
 import { decimal } from '../lib/format.js';
 
 const { code, div, h1, h2, li, p, span, ul } = tags;
@@ -12,16 +12,18 @@ export function AiListView() {
   return div(
     { class: 'view' },
     h1({ tabindex: '-1' }, 'AI一覧'),
-    p(
-      { class: 'lead' },
-      'GPUは1台のため、同時に使えるAIは1つです。別のAIを選ぶと、いまのAIを終了してから切り替えます。',
-    ),
+    p({ class: 'lead' }, LEAD),
     ul({ class: 'ai-list' }, server.services.map((item) => li({ key: item.id }, h(AiRow, { item })))),
-    server.pod.state === 'running' && isKnown()
-      ? h(Note, { icon: 'meter', tone: 'cost' }, 'AIを終了しても、Podは稼働したままです。利用料金は続きます。')
-      : null,
+    server.pod.state === 'running' && isKnown() ? h(Note, { icon: 'meter', tone: 'cost' }, costText()) : null,
   );
 }
+
+const LEAD = live
+  ? '使えるのは「会話・画像認識」だけです。ほかの4つは、この画面ではまだ接続していないため、実行できません。'
+  : 'GPUは1台のため、同時に使えるAIは1つです。別のAIを選ぶと、いまのAIを終了してから切り替えます。';
+
+const costText = () =>
+  live ? store.meta.stop_notice : 'AIを終了しても、Podは稼働したままです。利用料金は続きます。';
 
 function AiRow({ item }) {
   const known = isKnown();
@@ -46,7 +48,8 @@ function AiRow({ item }) {
       h(AiBadge, { service: item, known, large: true }),
       known ? null : p({ class: 'ai-note' }, `最後の確認では「${item.label}」`),
       known && item.note ? p({ class: 'ai-note' }, item.note) : null,
-      known && running ? h(Progress, { value: running.progress, name: running.title }) : null,
+      // 実モデルの返答は長さが決まっていないので、進み具合を割合では示さない
+      known && running && !live ? h(Progress, { value: running.progress, name: running.title }) : null,
     ),
     div({ class: 'ai-actions' }, h(AiActions, { item })),
   );
@@ -62,6 +65,8 @@ function AiActions({ item }) {
   const reason = (text) => (text ? p({ class: 'ai-reason' }, text) : null);
 
   switch (item.state) {
+    case 'not_connected':
+      return reason(item.start_reason);
     case 'ready':
     case 'busy':
       return [
@@ -99,8 +104,23 @@ function AiActions({ item }) {
       ];
     }
     case 'starting':
+      // 読み込みが長いので、実モデル用では途中でやめられる
+      if (live) {
+        return h(
+          Button,
+          {
+            key: 'end',
+            icon: 'end',
+            disabled: Boolean(item.end_reason),
+            onclick: () => openDialog({ type: 'end', target: item.id }),
+            'data-act': 'end-ai',
+          },
+          '起動をやめる',
+        );
+      }
+      return h(Button, { key: 'moving', busy: true }, '起動しています');
     case 'ending':
-      return h(Button, { key: 'moving', busy: true }, item.state === 'starting' ? '起動しています' : '終了しています');
+      return h(Button, { key: 'moving', busy: true }, '終了しています');
     default:
       return [
         h(

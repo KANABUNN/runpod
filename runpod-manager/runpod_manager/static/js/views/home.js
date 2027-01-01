@@ -41,10 +41,10 @@ function CurrentAi() {
   return h(CurrentNone);
 }
 
-const NowPanel = ({ children }) =>
+export const NowPanel = ({ children }) =>
   section({ class: 'card now', 'aria-labelledby': 'now-title' }, children);
 
-const NowHead = ({ icon, title, tone, children }) =>
+export const NowHead = ({ icon, title, tone, children }) =>
   div(
     { class: 'now-head' },
     div({ class: `now-icon${tone ? ` now-icon-${tone}` : ''}` }, h(Icon, { name: icon, size: 30 })),
@@ -299,7 +299,7 @@ function BillingPanel() {
 
 // --- 計測値 -----------------------------------------------------------
 
-function Tile({ icon, label, value, unit, notes = [], children }) {
+export function Tile({ icon, label, value, unit, notes = [], children }) {
   return li(
     { class: 'tile', key: label },
     p({ class: 'tile-label' }, h(Icon, { name: icon, size: 18 }), span(null, label)),
@@ -392,7 +392,7 @@ function Metrics() {
 
 // --- 処理・成果物・アイドル停止 ----------------------------------------
 
-const UnknownFigure = ({ title }) =>
+export const UnknownFigure = ({ title }) =>
   dl({ class: 'figures' }, div(null, dt(null, title), dd(null, strong({ class: 'figure-word' }, UNKNOWN))));
 
 function Queue() {

@@ -1,6 +1,6 @@
 import { h, render, tags } from './lib/vdom.js';
 import { Icon } from './components/icons.js';
-import { Banners, DemoStrip, Navigation, StatusBar, Toasts } from './components/shell.js';
+import { Banners, Navigation, StatusBar, Strip, Toasts } from './components/shell.js';
 import { DialogHost } from './components/dialogs.js';
 import { HomeView } from './views/home.js';
 import { AiListView } from './views/ai-list.js';
@@ -8,23 +8,24 @@ import { ServiceView } from './views/service.js';
 import { FilesView } from './views/files.js';
 import { LogsView } from './views/logs.js';
 import { SettingsView } from './views/settings.js';
-import { followMessages } from './views/chat.js';
+import { LiveFilesView, LiveHomeView, LiveSettingsView } from './views/live.js';
 import { ToolsPanel } from './panels/tools.js';
 import { closeDialog, noteActivity, toast } from './actions.js';
 import { applyTheme } from './theme.js';
+import { followMessages } from './follow.js';
 import { releasePreviews } from './previews.js';
 import { startPolling } from './api.js';
-import { service, store, subscribe, update } from './store.js';
+import { live, service, store, subscribe, update } from './store.js';
 import { countdown } from './lib/format.js';
 
 const { button, div, header, main, p, strong } = tags;
 
 const VIEWS = {
-  home: ['ホーム', HomeView],
+  home: ['ホーム', live ? LiveHomeView : HomeView],
   ai: ['AI一覧', AiListView],
-  files: ['ファイル', FilesView],
+  files: ['ファイル', live ? LiveFilesView : FilesView],
   logs: ['ログ・復旧', LogsView],
-  settings: ['設定', SettingsView],
+  settings: ['設定', live ? LiveSettingsView : SettingsView],
 };
 
 // --- 画面の切り替え ---------------------------------------------------
@@ -52,7 +53,7 @@ function onRouteChange() {
 function Loading() {
   return div(
     { class: 'app' },
-    header({ class: 'strip' }, strong(null, 'デモ・実機未接続')),
+    header({ class: `strip${live ? ' strip-live' : ''}` }, strong(null, live ? '実モデル用' : 'デモ・実機未接続')),
     div(
       { class: 'loading', role: 'status' },
       h(Icon, { spin: true, size: 32 }),
@@ -72,7 +73,7 @@ function App() {
       { type: 'button', class: 'skip', onclick: () => document.getElementById('main').focus() },
       '本文へ移動',
     ),
-    h(DemoStrip),
+    h(Strip),
     div(
       { class: 'layout' },
       h(Navigation),
@@ -98,7 +99,8 @@ function pageTitle() {
   const name = route.page === 'service' && server ? service(route.service).name : VIEWS[route.page]?.[0] ?? '';
   const idle = server?.idle;
   const notice = online && idle?.phase === 'notice' ? `【停止まで ${countdown(idle.seconds_to_stop)}】` : '';
-  return `${notice}${name}｜Runpod 統合管理画面（デモ）`;
+  const mark = live ? (server?.rehearsal ? '（模擬試験）' : '') : '（デモ）';
+  return `${notice}${name}｜Runpod 統合管理画面${mark}`;
 }
 
 // --- 出来事のお知らせ -------------------------------------------------

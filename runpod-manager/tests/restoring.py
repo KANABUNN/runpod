@@ -33,7 +33,7 @@ from restore.build import Builder
 from restore.kit import CHECKSUMS, MANIFEST, Kit, read_checksums, write_checksums
 from restore.machine import Machine
 from restore.report import OK, Finding
-from restore.services import Services
+from restore.services import Choice, Services
 
 TARGETS = ("linux-x86_64", "windows-amd64")
 MIB = 1024 * 1024
@@ -247,8 +247,10 @@ def without_real_software(**steps: Any) -> Iterator[list[str]]:
     """本物のPythonとJupyterLabが必要なところだけを、何もしない処理に差し替える。
 
     差し替えた処理が呼ばれた順を返す。`install` などに例外を渡すと、そこで失敗する。
+    `chosen` にリストを渡すと、起動のしかた（管理画面の種類など）が入る。
     """
     called: list[str] = []
+    chosen: list[Choice] = steps.pop("chosen", [])
 
     def replace(name: str, result: Any = None) -> Any:
         def run(*args: Any, **kwargs: Any) -> Any:
@@ -259,8 +261,9 @@ def without_real_software(**steps: Any) -> Iterator[list[str]]:
 
         return run
 
-    def bring_up(self: Services, version: Any, ports: dict, settings: Path, started: Any) -> None:
+    def bring_up(self: Services, version: Any, ports: dict, choice: Choice, started: Any) -> None:
         replace("bring_up")()
+        chosen.append(choice)
         for service, port in ports.items():
             started(service, port, "試験用", True)
 

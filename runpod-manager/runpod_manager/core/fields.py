@@ -5,12 +5,15 @@
 """
 
 import math
+import re
 from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any, ClassVar
 
 MAX_FILE_NAME = 255
 MAX_FILE_SIZE = 50 * 1024**3
+# 先に転送した画像の受付番号
+REFERENCE = re.compile(r"[0-9A-Za-z_-]{43}")
 
 
 class InvalidInput(ValueError):
@@ -226,6 +229,28 @@ class FileField(Field):
             "many": self.many,
             "remedy": self.remedy,
         }
+
+
+@dataclass(frozen=True, kw_only=True)
+class AttachedField(FileField):
+    """先に転送した画像を、受付番号だけで受け取る項目。ファイル名、場所、URLは受け付けない。"""
+
+    # 画面に出す、実際の制限
+    limits: dict[str, Any]
+
+    def check(self, value: Any) -> list[str]:
+        if not isinstance(value, list):
+            raise self.fail("を読み取れません。", "もう一度選んでください。")
+        if len(value) > self.many:
+            raise self.fail("の数が多すぎます。", f"{self.many}枚までにしてください。")
+        if not all(isinstance(item, str) and REFERENCE.fullmatch(item) for item in value):
+            raise self.fail("の受付番号を読み取れません。", "画像を選び直して、もう一度送ってください。")
+        if len(set(value)) != len(value):
+            raise self.fail("に、同じ受付番号が2つあります。", "画像を選び直してください。")
+        return list(value)
+
+    def describe(self) -> dict[str, Any]:
+        return {**super().describe(), "transfer": self.limits}
 
 
 @dataclass(frozen=True, kw_only=True)

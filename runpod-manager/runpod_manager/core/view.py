@@ -9,12 +9,12 @@ from typing import Any
 from ..backend.base import FileReading, JobStatus, Observation, PodPhase
 from .billing import format_usd
 from .catalog import CATALOG, AiSpec, ai_name
-from .failures import Failure
-from .forms import FORMS
+from .failures import Failure, job_failure
+from .forms import FORMS, Form
 from .journal import RESULT_LABELS, LogEntry
 from .manager import Manager
 from .operations import Operation, OpKind
-from .states import AI_LABELS, POD_LABELS, AiState, PodState
+from .states import AI_LABELS, LIVE_AI_LABELS, POD_LABELS, AiState, PodState
 
 RECENT_JOBS = 12
 RECENT_EVENTS = 8
@@ -24,9 +24,9 @@ def _time(value: datetime | None) -> str | None:
     return None if value is None else value.isoformat(timespec="milliseconds")
 
 
-def static_info() -> dict[str, Any]:
+def static_info(forms: dict[str, Form] = FORMS) -> dict[str, Any]:
     """画面の表示中は変わらない情報。"""
-    return {"forms": {form.id: form.describe() for form in FORMS.values()}}
+    return {"forms": {form.id: form.describe() for form in forms.values()}}
 
 
 def snapshot(manager: Manager) -> dict[str, Any]:
@@ -73,10 +73,11 @@ def snapshot(manager: Manager) -> dict[str, Any]:
         "idle": _idle(manager),
         "settings": _settings(manager),
         "workspace": {
+            **obs.workspace,
             "messages": [
                 {**message, "at": _time(message["at"])}
                 for message in obs.workspace.get("messages", [])
-            ]
+            ],
         },
         "events": [
             log_entry(entry)
@@ -100,8 +101,11 @@ def _pod(manager: Manager) -> dict[str, Any]:
     }
 
 
-def _billing(manager: Manager) -> dict[str, Any]:
+def _billing(manager: Manager) -> dict[str, Any] | None:
+    """取得できない接続先では None。画面は「未取得」と出し、金額を作らない。"""
     billing = manager.billing()
+    if billing is None:
+        return None
     return {
         "active": billing.active,
         "seconds": round(billing.seconds, 3),
@@ -137,6 +141,7 @@ def _metrics(manager: Manager) -> dict[str, Any]:
 
 def _service(manager: Manager, spec: AiSpec) -> dict[str, Any]:
     state = manager.ai_state(spec.id)
+    labels = LIVE_AI_LABELS if manager.backend.info.live else AI_LABELS
     current = manager.occupant()
     jobs = manager.active_jobs(spec.id)
     if manager.ai_failure is not None:
@@ -155,7 +160,7 @@ def _service(manager: Manager, spec: AiSpec) -> dict[str, Any]:
         "open_label": spec.open_label,
         "storage_gb": spec.storage_gb,
         "state": state.value,
-        "label": AI_LABELS[state],
+        "label": labels[state],
         "note": _service_note(manager, spec.id, state),
         "active_jobs": len(jobs),
         # 起動ボタンを押したときの流れ。start / switch（要確認）/ wait（処理中）/ recover
@@ -256,6 +261,9 @@ def _jobs(obs: Observation) -> list[dict[str, Any]]:
                 for s in job.settings
             ],
             "note": job.note,
+            "stopping": job.stopping,
+            # 失敗した原因と次の操作。会話の画面に、そのまま出す
+            "failure": list(job_failure(job.code)) if job.status is JobStatus.FAILED else None,
         }
         for job in active + finished
     ]
@@ -284,10 +292,10 @@ def _file(f: FileReading) -> dict[str, Any]:
 def _storage(manager: Manager) -> dict[str, Any]:
     s = manager.obs.storage
     temp_free = None
-    if s.temp_used_gb is not None and manager.known:
+    if s.temp_total_gb is not None and s.temp_used_gb is not None and manager.known:
         temp_free = round(s.temp_total_gb - s.temp_used_gb, 1)
     quota_left = None
-    if s.account_used_gb is not None and manager.known:
+    if s.account_free_quota_gb is not None and s.account_used_gb is not None and manager.known:
         quota_left = round(max(0.0, s.account_free_quota_gb - s.account_used_gb), 1)
     return {
         "temp_total_gb": s.temp_total_gb,
@@ -301,7 +309,10 @@ def _storage(manager: Manager) -> dict[str, Any]:
     }
 
 
-def _idle(manager: Manager) -> dict[str, Any]:
+def _idle(manager: Manager) -> dict[str, Any] | None:
+    """Podを止められない接続先では、自動停止そのものがないので None。"""
+    if not manager.backend.abilities.pod:
+        return None
     status = manager.idle_status()
     return {
         "phase": status.phase.value,
@@ -323,7 +334,9 @@ def _whole(value: float | None) -> int | None:
     return None if value is None else round(value)
 
 
-def _settings(manager: Manager) -> dict[str, Any]:
+def _settings(manager: Manager) -> dict[str, Any] | None:
+    if not manager.backend.abilities.pod:
+        return None
     idle = manager.settings.idle
     return {
         "rate": str(manager.settings.rate),

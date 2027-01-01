@@ -10,15 +10,19 @@ from unittest import mock
 from urllib.parse import quote
 
 from prepare.bundle import manager_files
+from rehearsal import chat
 from restore import processes
 from restore.japanese import GUIDE
+from restore.machine import Machine
+from restore.runtime import INFERENCE
 from tests.e2e.cdp import Chrome
 from tests.e2e.screen import Screen
 from tests.restoration.lab_screen import LabScreen
 from tests.restoration.support import (
-    MENUS, NOTE_CODE, NOTE_OUTPUT, TEXT, RestoredServer, Sandbox, fact, folder_size, killed_at, newest_record, run, shot,
+    MENUS, NOTE_CODE, NOTE_OUTPUT, TEXT, ChatManager, RestoredServer, Sandbox, fact, folder_size, killed_at, newest_record,
+    run, shot,
 )  # fmt: skip
-from tests.restoring import MIB, snapshot, unreadable
+from tests.restoring import MIB, free_port, snapshot, unreadable
 
 THEMES = "@jupyterlab/apputils-extension:themes"
 
@@ -445,3 +449,68 @@ class BrokenUpdate(OnWindows):
         self.assertEqual(done.code, 0, done.text)
         fact("Windows／残っている正常版への切り替え", f"{newest_record(box.area.logs)['seconds']:.1f}秒")
         self.assertEqual(snapshot(box.persistent), before, "永続領域が変わっています")
+
+
+class ChatMode(OnWindows):
+    """実モデル用の画面。1から順に、続きとして行う。推論サーバーとモデルは、模擬試験用の代わり。"""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        cls.chat_port = free_port()
+        # 前もって用意しておくと、予行演習は、これをそのまま使う
+        chat.build(cls.box.folder / "simulated-chat", port=cls.chat_port, models=cls.box.stage.kit.models)
+        cls.manager = ChatManager(cls.box.ports["manager_port"])
+        cls.before = snapshot(cls.box.persistent)
+
+    def test_1_restored_without_starting_the_ai(self) -> None:
+        """第4回T11：一式から復元した実モデル用の画面が開く。復元と起動だけでは、会話AIも推論サーバーも動かない"""
+        box = self.box
+        done = box.script("start", "--mode", "gemma", "--simulate-chat")
+        self.assertEqual(done.code, 0, done.text)
+        self.assertRegex(done.text, r"合格 +管理画面の種類 +実モデル用（--mode gemma）。AIは起動しない")
+        self.assertIn("実モデル用・模擬試験。AIは起動していません（会話・画像認識：停止中）", done.text)
+        self.assertIn("AIを終了しても、Podの料金は続きます", done.text)
+        self.assertEqual(self.manager.state["mode"], "gemma")
+        self.assertTrue(Machine().port_is_free(self.chat_port))
+        self.assertFalse((box.area.versions_folder / box.release / INFERENCE).exists())
+        with Chrome() as chrome:
+            screen = Screen(chrome.new_page(), RestoredServer(box.ports["manager_port"]))
+            screen.open()
+            shown = screen.page.evaluate("document.body.innerText")
+        self.assertIn("模擬試験", shown)
+        self.assertNotIn("デモ・実機未接続", shown)
+
+    def test_2_ending_the_ai(self) -> None:
+        """第4回T11：復元したものだけで会話AIが動き、返答する。AIを終了しても、管理画面とJupyterLabは続く"""
+        before = self.running()
+        self.manager.start()
+        self.assertFalse(Machine().port_is_free(self.chat_port))
+        self.assertIn("日本語で返事をしてください", self.manager.say("日本語で返事をしてください"))
+        self.manager.end()
+        self.assertTrue(Machine().port_is_free(self.chat_port))
+        self.assertEqual(self.running(), before)
+        self.assertEqual(self.box.run("status").text.count("起動中"), 2)
+
+    def test_3_stopping_everything(self) -> None:
+        """第4回T11：会話AIが動いている間の切り替えは断る。全サービスの停止では、推論サーバーもポートも残らない"""
+        self.manager.start()
+        before = self.running()
+        done = self.box.script("start")
+        self.assertEqual(done.code, 1, done.text)
+        self.assert_explained(done.text, "AIが動いています（会話・画像認識）", "--mode gemma", "stop を実行")
+        self.assertEqual((self.running(), self.manager.chat), (before, "利用可能"))
+        done = self.box.script("stop")
+        self.assertEqual(done.code, 0, done.text)
+        fact("Windows／会話AI（模擬）を動かしたままの全サービスの終了", f"{done.seconds:.1f}秒")
+        self.assertEqual(processes.running_in(self.box.folder), [])
+        for port in (*self.box.ports.values(), self.chat_port):
+            self.assertTrue(Machine().port_is_free(port), port)
+
+    def test_4_default_is_still_the_demo(self) -> None:
+        """第4回T11：次に何も付けずに起動すると、デモに戻る。永続領域は、最初から最後まで変わらない"""
+        done = self.box.script("start")
+        self.assertEqual(done.code, 0, done.text)
+        self.assertIn("デモ・実機未接続。AIは起動していません", done.text)
+        self.assertIn("demo", self.manager.state)
+        self.assertEqual(snapshot(self.box.persistent), self.before, "永続領域が変わっています")

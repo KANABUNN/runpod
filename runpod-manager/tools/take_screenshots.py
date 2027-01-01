@@ -1,20 +1,29 @@
 """READMEと報告書に載せる画面写真を撮り直す。
 
-    python -m tools.take_screenshots
+    python -m tools.take_screenshots            すべて（1分ほど）
+    python -m tools.take_screenshots live       実モデル用の画面だけ
+    python -m tools.take_screenshots demo       デモの画面だけ
 
 手元のChromeで管理画面を開き、docs/screenshots/ へ上書きする。
-映るのはすべて架空のデータで、実機には接続しない。
+映るのは、デモの架空のデータと、模擬試験の推論サーバーの返答だけで、実機には接続しない。
 """
 
 import shutil
+import sys
 import tempfile
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import Any
 
 import runpod_manager
+from rehearsal.chat import build
 from tests.e2e.cdp import Chrome
+from tests.e2e.live_screen import LiveScreen, LiveServer
 from tests.e2e.screen import AppServer, Screen
+from tests.live import folder as live_folder
+from tests.live import free_port
+from tools.make_demo_data import draw, scene_svg
 
 FOLDER = Path(__file__).resolve().parents[1] / "docs" / "screenshots"
 SAMPLES = Path(runpod_manager.__file__).parent / "demo_data"
@@ -226,6 +235,8 @@ def changes(camera: Camera, _: Path) -> None:
     camera.view("tts", "simple")
     camera.act("submit-tts")
     camera.see("読み上げ速度", ".problems")
+    # 画面が、直す項目へ移動し終えてから、位置を合わせる
+    camera.page.wait("document.activeElement.id === 'tts-speed'")
     camera.center(".problems")
     camera.shoot("33-mistakes")
     camera.click(".problems button")
@@ -407,11 +418,109 @@ def old_screens(camera: Camera, _: Path) -> None:
     camera.shoot("54-refused-after-reset")
 
 
+# --- 第4回：実モデル用の画面。モデルと推論サーバーは、模擬試験用の代わり ------------------
+
+PHOTO = "旅行の写真.png"
+
+
+class LiveCamera(LiveScreen, Camera):
+    pass
+
+
+class LivePhoneCamera(LiveScreen, PhoneCamera):
+    pass
+
+
+def live_not_installed(camera: LiveCamera, _: Path) -> None:
+    camera.open("ai/chat")
+    camera.see("未導入", ".service-head")
+    camera.shoot("59-live-not-installed", whole=True)
+
+
+def live_talk(camera: LiveCamera, folder: Path) -> None:
+    camera.shoot("58-live-home", whole=True)
+    camera.act("start-chat")
+    camera.page.wait("document.querySelector('.steps .step-active')?.innerText.includes('モデルを読み込み')")
+    camera.shoot("60-live-loading", whole=True)
+    camera.click(".now a", "会話画面を開く", timeout=25)
+    camera.see("利用可能", ".service-head")
+    camera.quiet()
+    camera.attach(folder / PHOTO)
+    camera.see(PHOTO, ".attachments")
+    camera.type("#chat-message", "何が写っていますか")
+    camera.shoot("61-live-attached", whole=True)
+    camera.page.press("Enter", ctrl=True)
+    camera.writing(1)
+    camera.page.wait("document.querySelector('.message-ai .message-text')?.textContent.length > 40")
+    camera.shoot("62-live-writing", whole=True)
+    camera.answers(1)
+    camera.ask("それを一文で説明して", 2)
+    camera.shoot("63-live-chat", whole=True)
+    camera.view("chat", "detail")
+    camera.shoot("64-live-detail", whole=True)
+    camera.view("chat", "simple")
+    camera.act("end-ai")
+    camera.see("この画面が起動した推論サーバーだけを終了し", "dialog")
+    camera.shoot("65-live-end-dialog")
+    camera.act("confirm-end")
+    camera.see("停止中", ".service-head")
+    camera.quiet()
+    camera.shoot("66-live-ended", whole=True)
+
+
+def live_stopped(camera: LiveCamera, _: Path) -> None:
+    camera.start()
+    camera.quiet()
+    camera.send("旅行の計画の立て方を、順を追って詳しく教えてください。")
+    camera.page.wait("document.querySelector('.message-ai .message-text')?.textContent.length > 24")
+    camera.act("stop-reply")
+    camera.see("中断しました", ".message-ai")
+    camera.shoot("67-live-stopped", whole=True)
+
+
+def live_gpu_short(camera: LiveCamera, _: Path) -> None:
+    camera.open("ai/chat")
+    camera.act("start-chat")
+    camera.see("GPUのVRAMが足りません", ".column")
+    camera.quiet()
+    camera.shoot("68-live-gpu-short", whole=True)
+
+
+def live_dark(camera: LiveCamera, folder: Path) -> None:
+    camera.page.color_scheme("dark")
+    camera.start()
+    camera.quiet()
+    camera.attach(folder / PHOTO)
+    camera.ask("何が写っていますか", 1)
+    camera.type("#chat-message", "それを一文で説明して")
+    camera.shoot("69-live-dark-chat", whole=True)
+
+
+def phone_live(camera: LivePhoneCamera, folder: Path) -> None:
+    camera.start()
+    camera.quiet()
+    camera.attach(folder / PHOTO)
+    camera.ask("何が写っていますか", 1)
+    camera.shoot("70-phone-live-chat", whole=True)
+    camera.page.color_scheme("dark")
+    camera.view("chat", "detail")
+    camera.shoot("71-phone-live-dark-detail", whole=True)
+
+
 SCENES = (
     switching, failures, stopping, working, phone,
     words, pictures, sounds, changes, dark, phone_detail,
     left_out, phone_left_out, saving, phone_saving, old_screens,
 )  # fmt: skip
+# 場面と、代わりの推論サーバーの振る舞い。None は、モデルを置いていない場面
+LIVE_SCENES: tuple[tuple[Callable[[Any, Path], None], dict[str, Any] | None], ...] = (
+    (live_not_installed, None),
+    (live_talk, {"load_seconds": 4.0, "first_seconds": 0.5, "piece_seconds": 0.06}),
+    (live_stopped, {"piece_seconds": 0.1}),
+    (live_gpu_short, {"vram_before": 40000}),
+    (live_dark, {}),
+    (phone_live, {}),
+)
 
 
 def take(scene: Callable[[Camera, Path], None]) -> None:
@@ -428,11 +537,34 @@ def take(scene: Callable[[Camera, Path], None]) -> None:
         server.stop()
 
 
-def main() -> None:
+def take_live(scene: Callable[[Any, Path], None], behavior: dict[str, Any] | None) -> None:
+    with live_folder() as place, tempfile.TemporaryDirectory() as files:
+        build(place / "stage", port=free_port(), **(behavior or {}))
+        server = LiveServer(place, models=place / "nothing" if behavior is None else None)
+        try:
+            with Chrome() as chrome:
+                # 「デモ結果」の札を入れない、風景の絵
+                size = (912, 624)
+                draw(chrome, Path(files) / PHOTO, scene_svg("day", *size, 0.6, label=False), *size)
+                kind = LivePhoneCamera if scene.__name__.startswith("phone") else LiveCamera
+                camera = kind(chrome.new_page(), server)
+                camera.resize(*camera.size)
+                camera.open()
+                scene(camera, Path(files))
+        finally:
+            server.stop()
+
+
+def main(wanted: str | None) -> None:
     FOLDER.mkdir(parents=True, exist_ok=True)
     with ThreadPoolExecutor(6) as pool:
-        list(pool.map(take, SCENES))
+        waiting = [pool.submit(take, scene) for scene in SCENES] if wanted != "live" else []
+        waiting += [pool.submit(take_live, *scene) for scene in LIVE_SCENES] if wanted != "demo" else []
+        for one in waiting:
+            one.result()
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] not in ([], ["live"], ["demo"]):
+        sys.exit("使い方： python -m tools.take_screenshots [live | demo]")
+    main(sys.argv[1] if sys.argv[1:] else None)

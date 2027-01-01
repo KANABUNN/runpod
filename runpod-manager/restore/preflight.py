@@ -9,7 +9,7 @@ from pathlib import Path
 
 from . import problems
 from .area import Area, Version
-from .kit import PARTS, Digest, Kit, Manifest, Release, read_part
+from .kit import DEMO, MODE_LABELS, PARTS, Digest, Kit, Manifest, Release, read_part
 from .machine import Machine
 from .report import NOTE, OK, SIMULATED, UNKNOWN, Report
 
@@ -45,11 +45,16 @@ class Preflight:
         self._kit.check_identity(volume_id)
         self._report.found("識別番号", OK, f"指定した番号と一致（{volume_id}）")
 
-    def run(self, volume_id: str, release_name: str | None, *, deep: bool = False) -> Plan:
+    def run(
+        self, volume_id: str, release_name: str | None, *, mode: str = DEMO, deep: bool = False
+    ) -> Plan:
         """`deep` なら、すでに復元してあっても、配布物の中身まで読んで照合する。"""
         self.source(volume_id)
         self._separate()
         release, manifest = self._release(release_name)
+        if mode not in manifest.modes:
+            raise problems.mode_not_available(release.name, MODE_LABELS[mode])
+        self._report.found("管理画面の種類", OK, f"{MODE_LABELS[mode]}（--mode {mode}）。AIは起動しない")
         target = self._environment(manifest)
         in_use = self._area.inspect()
         ready = self._ready(manifest) if in_use else None

@@ -22,7 +22,7 @@ import {
   setValue,
   stepped,
 } from '../forms.js';
-import { store } from '../store.js';
+import { live, store } from '../store.js';
 
 const {
   audio, button, dd, details, div, dl, dt, fieldset, h3, img, input, label, legend, li, option, p, section, select,
@@ -405,8 +405,9 @@ function ResetAll({ read, variant = 'plain' }) {
   );
 }
 
-export const DETAIL_LEAD =
-  '標準のままでも使えます。変えたい項目だけ直してください。この試作版では、設定を変えても見本の結果は変わりません。実機での効き方は、接続する前に確認します。';
+const DETAIL_LEAD = live
+  ? '標準のままでも使えます。変えたい項目だけ直してください。変えた値は、次に送る質問から使います。'
+  : '標準のままでも使えます。変えたい項目だけ直してください。この試作版では、設定を変えても見本の結果は変わりません。実機での効き方は、接続する前に確認します。';
 
 /** 詳細だけにある項目。会話では右側の囲みに、ほかの用途では入力欄の続きに置く。 */
 export function DetailFields({ read }) {

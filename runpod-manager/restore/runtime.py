@@ -6,6 +6,8 @@ from pathlib import Path
 from .area import Area
 from .kit import RESTORER
 
+# 推論サーバーの展開先。版の中に置くと、この版で動かしたものを、ほかの処理と取り違えずに終わらせられる
+INFERENCE = "inference"
 # 起動する処理へ引き継ぐ環境変数。ここにないものは渡さない。RunpodのPodには認証情報の入った
 # 環境変数が自動で付くことがあり、JupyterLabで開いたノートブックから読めてしまうため
 _KEPT = {
@@ -30,6 +32,7 @@ class Runtime:
         # JupyterLabの既定の設定を置く場所。利用者の設定は、これより優先される
         self.lab_defaults = self.prefix / "share" / "jupyter" / "lab" / "settings"
         self.restorer = folder / RESTORER
+        self.inference = folder / INFERENCE
 
 
 def base_environment() -> dict[str, str]:

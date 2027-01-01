@@ -1,8 +1,8 @@
 """接続先の差し替え口。
 
 管理ロジック（core）は、ここで決めた読み取り結果と操作だけを使う。
-初回は `simulated` が架空のデータで応える。実機をつなぐ段階では、
-同じ `PodBackend` を満たす実装を追加する。
+デモでは `simulated` が架空のデータで応え、実モデル用では `gemma` が、Podの中の推論サーバーにつなぐ。
+できることの違いは `Abilities` で伝える。core は、どちらにつながっているかを知らない。
 
 決めごと:
 - 任意のコマンドやファイルパスを受け取る操作は設けない。指定は決まったIDだけ。
@@ -12,8 +12,10 @@
   再接続後に実際の状態から判断する。同じ要求を自動で送り直すことはない。
 - 手元への保存では、画面へ渡した内容の版を覚えておく。結果を反映するのは、
   いまも同じ版のファイルだけにする。渡した後に更新された内容を「保存済み」にしない。
+- `observe()` を含め、どの操作も待たされない。時間のかかることは別に進め、次の `observe()` で伝える。
 """
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
@@ -58,7 +60,10 @@ class JobStatus(StrEnum):
     RUNNING = "running"
     DONE = "done"
     FAILED = "failed"
+    # 始まる前に取り消した
     CANCELLED = "cancelled"
+    # 始まった後に中断した
+    INTERRUPTED = "interrupted"
 
 
 class Area(StrEnum):
@@ -96,25 +101,53 @@ class SaveResult(StrEnum):
 
 
 @dataclass(frozen=True)
+class Abilities:
+    """接続先にできること。できない操作は、画面に出さず、要求が届いても行わない。"""
+
+    # つないであるAI。ほかは「未接続」と示す
+    services: frozenset[str]
+    # Podの停止、予約、自動停止と、料金の計算
+    pod: bool
+    # 成果物のファイルと、手元への保存
+    files: bool
+    # 生成中の処理の中断
+    interrupt: bool
+    # 処理中と待ちを合わせて、受け付ける数
+    max_active_jobs: int
+
+
+@dataclass(frozen=True)
 class PodReading:
     phase: PodPhase
-    uptime_seconds: float
+    # 取得できないときは None
+    uptime_seconds: float | None
 
 
 @dataclass(frozen=True)
 class GpuReading:
-    utilization_percent: float
+    """取得できない項目は None。"""
+
+    utilization_percent: float | None
     vram_used_mib: int
     vram_total_mib: int
-    temperature_c: float
-    power_w: float
-    power_limit_w: float
+    temperature_c: float | None
+    power_w: float | None
+    power_limit_w: float | None
 
 
 @dataclass(frozen=True)
 class HostReading:
     ram_used_gb: float
     ram_total_gb: float
+
+
+@dataclass(frozen=True)
+class ServiceProblem:
+    """接続先が確かめた事実。日本語の説明と次の操作は、core/failures.py が組み立てる。"""
+
+    code: str
+    facts: Mapping[str, Any] = field(default_factory=dict)
+    raw: str | None = None
 
 
 @dataclass(frozen=True)
@@ -126,6 +159,16 @@ class ServiceReading:
     responding: bool
     crashed: bool
     raw: str | None = None
+    # 未導入の理由
+    missing: ServiceProblem | None = None
+    # 起動できない理由、または使えなくなった理由。片付けると None に戻る
+    problem: ServiceProblem | None = None
+    # 起動前の点検を終えたか（点検のある接続先だけ）
+    prepared: bool = False
+    # VRAMを、起動前の量まで空けたか。None なら、使用量の絶対値で判断する
+    vram_released: bool | None = None
+    # 起動と終了で測った値。記録に残す
+    report: str | None = None
 
 
 @dataclass(frozen=True)
@@ -144,6 +187,10 @@ class JobReading:
     settings: tuple[SettingLine, ...] = ()
     # 結果についての補足
     note: str | None = None
+    # 中断を頼み、止まったことを確かめている途中
+    stopping: bool = False
+    # 処理で測った値。記録に残す
+    report: str | None = None
 
 
 @dataclass(frozen=True)
@@ -180,13 +227,13 @@ class FileReading:
 
 @dataclass(frozen=True)
 class StorageReading:
-    temp_total_gb: float
+    temp_total_gb: float | None
     temp_used_gb: float | None
     volume_name: str
     volume_mount: str
     # 取得できないとき、または全件走査を避けて調べないときは None（「不明」になる）
     volume_used_gb: float | None
-    account_free_quota_gb: float
+    account_free_quota_gb: float | None
     # アカウント全体の合計使用量。取得できないときは None（無料枠の残りも「不明」になる）
     account_used_gb: float | None
 
@@ -203,7 +250,7 @@ class Observation:
     transfers: tuple[TransferReading, ...]
     files: tuple[FileReading, ...]
     storage: StorageReading
-    # 模擬アプリの画面に出す内容。実機では各アプリ側が持つため使わない
+    # 会話の画面に出す内容
     workspace: dict[str, Any] = field(default_factory=dict)
 
 
@@ -225,6 +272,10 @@ class OperationTimings:
     pod_stop: float
     # これ以下になればVRAMが空いたとみなす
     vram_released_mib: int
+    # 起動前の点検。None なら、点検の段階を設けない
+    prepare: float | None = None
+    # 終了する前に、生成の中断を待つ時間。過ぎても、終了へは進む
+    interrupt: float | None = None
 
 
 @dataclass(frozen=True)
@@ -232,18 +283,25 @@ class PodInfo:
     """画面に出すPodの名前と構成。"""
 
     name: str
-    gpu: str
+    # 取得できないときは None
+    gpu: str | None
+    # 本物の推論サーバーにつなぐか。架空のデータなら False
+    live: bool = False
 
 
 class PodBackend(Protocol):
-    info: PodInfo
     timings: OperationTimings
+    abilities: Abilities
+
+    @property
+    def info(self) -> PodInfo: ...
 
     # 状態の取得
     def observe(self) -> Observation: ...
     def reconnect(self) -> None: ...
 
-    # AIの起動と終了
+    # AIの起動と終了。点検は、timings.prepare があるときだけ頼まれる
+    def prepare_service(self, service_id: str) -> None: ...
     def start_service(self, service_id: str) -> None: ...
     def stop_service(self, service_id: str) -> None: ...
 

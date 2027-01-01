@@ -31,7 +31,9 @@ class Examples(unittest.TestCase):
         words = shlex.split(command)
         self.assertEqual(words[:2], ["sh", "/workspace/setup/restore.sh"])
         options = cli._parse(words[2:])
-        self.assertEqual((options.command, options.rehearsal), ("start", False))
+        self.assertEqual((options.command, options.mode, options.rehearsal), ("start", "demo", False))
+        # 案内のとおりに --mode gemma を加えても、そのまま受け付ける
+        self.assertEqual(cli._parse([words[2], "--mode", "gemma", *words[3:]]).mode, "gemma")
         self.assertNotIn(b"\r", (EXAMPLES / "pod-start.sh").read_bytes())
 
     def test_files(self) -> None:

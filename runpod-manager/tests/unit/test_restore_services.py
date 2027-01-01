@@ -19,9 +19,10 @@ from restore.area import INSTALLED, Area, Version, remove, write_json
 from restore.machine import HOST, Machine
 from restore.problems import Problem
 from restore.runtime import Runtime, base_environment, lab_environment
-from restore.services import LabService, ManagerService, Service, Services, ask
+from restore.services import Choice, LabService, ManagerService, Service, Services, ask
 from tests.restoring import Restoring, free_port, without_real_software
 
+CHOICE = Choice(Path())
 # 試験用の小さなサーバー。引数は、ポートと振る舞い
 _SERVER = """
 import signal, sys, threading, time
@@ -57,7 +58,7 @@ class Echo(Service):
     def url(self, port: int) -> str:
         return f"http://{HOST}:{port}/"
 
-    def _launch(self, runtime: Runtime, port: int, settings: Path) -> subprocess.Popen:
+    def _launch(self, runtime: Runtime, port: int, choice: Choice) -> subprocess.Popen:
         name = runtime.folder.name
         self.launched.append(name)
         command = [sys.executable, "-I", "-X", "utf8", "-c", _SERVER, str(port), self.ways.get(name, "")]
@@ -69,7 +70,7 @@ class Echo(Service):
         except OSError:
             return False
 
-    def verify(self, port: int, version: Version) -> str:
+    def verify(self, port: int, version: Version, choice: Choice, *, fresh: bool) -> str:
         if self.ways.get(version.name) == "wrong":
             raise Problem("WRONG", "起動", "表示が違います", ("直す",))
         return "応答あり"
@@ -106,7 +107,7 @@ class OneService(Running):
         """復元03：起動した処理を番号と時刻で覚え、終了を確かめる"""
         service = self.echo()
         self.assertIsNone(service.running)
-        self.assertEqual(service.start(self.versions[0], service.default_port, Path()), "応答あり")
+        self.assertEqual(service.start(self.versions[0], service.default_port, CHOICE), "応答あり")
         running = service.running
         self.assertEqual((running["release"], running["port"]), ("0001-1", service.default_port))
         self.assertTrue(service.stop())
@@ -122,7 +123,7 @@ class OneService(Running):
                 service.ways["0001-1"] = way
                 service.start_seconds = 2 if way == "silent" else 10
                 with self.assertRaises(Problem) as caught:
-                    service.start(self.versions[0], service.default_port, Path())
+                    service.start(self.versions[0], service.default_port, CHOICE)
                 self.assertIn(expected, caught.exception.cause)
                 if way != "wrong":
                     self.assertIn("はじめの記録", caught.exception.raw)
@@ -143,7 +144,7 @@ class OneService(Running):
                 service._launch = lambda *given, launch=launch, made=made: made.append(launch(*given)) or made[0]
                 place = services if target == "write_json" else service
                 with mock.patch.object(place, target, side_effect=error), self.assertRaises(Problem) as caught:
-                    service.start(self.versions[0], service.default_port, Path())
+                    service.start(self.versions[0], service.default_port, CHOICE)
                 self.assertEqual(caught.exception.code, expected)
                 self.assertEqual(caught.exception.stage, "起動")
                 self.assertIsNotNone(made[0].poll(), "起動したものが動いたままです")
@@ -153,7 +154,7 @@ class OneService(Running):
         """終了の依頼に応じない処理も、終わらせる"""
         service = self.echo()
         service.ways["0001-1"] = "stubborn"
-        service.start(self.versions[0], service.default_port, Path())
+        service.start(self.versions[0], service.default_port, CHOICE)
         running = service.running
         with mock.patch.object(processes, "wait_until_gone", _patiently(processes.wait_until_gone, 0.5)):
             self.assertTrue(service.stop())
@@ -196,7 +197,9 @@ class Both(Running):
         super().setUp()
         self.services = Services(self.area, Machine())
         self.manager, self.lab = self.echo("manager", "管理画面"), self.echo("jupyterlab", "JupyterLab")
+        # 断るかどうかの判断は、本物のJupyterLabと同じものを使う
         self.lab.kernels = lambda port: 0
+        self.lab.in_use = lambda: LabService.in_use(self.lab)
         self.services.manager, self.services.lab = self.manager, self.lab
         self.services.all = (self.manager, self.lab)
         self.ports = {service: service.default_port for service in self.services.all}
@@ -204,7 +207,7 @@ class Both(Running):
     def bring_up(self, version: Version) -> list[tuple[str, bool]]:
         shown: list[tuple[str, bool]] = []
         self.services.bring_up(
-            version, self.ports, Path(), lambda service, port, detail, fresh: shown.append((service.label, fresh))
+            version, self.ports, CHOICE, lambda service, port, detail, fresh: shown.append((service.label, fresh))
         )
         return shown
 
@@ -258,7 +261,7 @@ class Both(Running):
         self.services.check_ports(self.ports)
         self.services.stop_all()
         other = self.echo("other", "ほか")
-        other.start(self.versions[0], self.manager.default_port, Path())
+        other.start(self.versions[0], self.manager.default_port, CHOICE)
         with self.assertRaises(Problem) as caught:
             self.services.check_ports(self.ports)
         self.assertEqual(caught.exception.code, "PORT_IN_USE")
@@ -309,7 +312,7 @@ class Lab(Running):
         self.area.notebooks.mkdir()
         lab = LabService(self.area)
         with mock.patch.object(processes, "spawn") as spawn:
-            lab._launch(Runtime(self.versions[0].folder), 8890, Path())
+            lab._launch(Runtime(self.versions[0].folder), 8890, CHOICE)
         return [str(part) for part in spawn.call_args.args[0]], spawn.call_args.kwargs["env"]
 
     def test_only_this_machine_can_connect(self) -> None:
@@ -362,10 +365,10 @@ class Lab(Running):
         ):
             with self.subTest(default=default, chosen=chosen), mock.patch.object(LabService, "ask", answer(default, chosen, packs)):
                 if expected:
-                    self.assertIn(expected, lab.verify(1, self.versions[0]))
+                    self.assertIn(expected, lab.verify(1, self.versions[0], CHOICE, fresh=True))
                 else:
                     with self.assertRaises(Problem) as caught:
-                        lab.verify(1, self.versions[0])
+                        lab.verify(1, self.versions[0], CHOICE, fresh=True)
                     self.assertIn("日本語が選ばれていません", caught.exception.cause)
 
 
@@ -379,7 +382,7 @@ class RealManager(Restoring):
             manager = ManagerService(self.area)
             self.addCleanup(manager.stop)
             port = free_port()
-            detail = manager.start(version, port, self.kit.settings / "manager")
+            detail = manager.start(version, port, Choice(self.kit.settings / "manager"))
             self.assertIn("デモ・実機未接続。AIは起動していません", detail)
             page = ask(port, "GET", "/")[1].decode()
             self.assertIn('<html lang="ja"', page)
@@ -390,23 +393,42 @@ class RealManager(Restoring):
         self.assertFalse(list((version.folder / "manager" / ".runtime").glob("*.json")), "停止用の合言葉が残っています")
 
     def test_display_and_state_are_verified(self) -> None:
-        """復元01：応答があっても、日本語でない、デモ表示でない、AIが動いているのどれかなら、起動できたとみなさない"""
-        page, stopped = b'<html lang="ja" data-theme="auto">', {"id": "chat", "state": "stopped"}
+        """復元01・第4回T02：応答があっても、日本語でない、種類が違う、AIが動いているのどれかなら、起動できたとみなさない"""
+        japanese = b'<html lang="ja" data-theme="auto">'
+        stopped = {"id": "chat", "name": "会話", "state": "stopped", "label": "停止中"}
+        ready = {"id": "image", "name": "画像生成", "state": "ready", "label": "利用可能"}
+        absent = {"id": "chat", "name": "会話", "state": "not_installed", "label": "未導入"}
+        unconnected = {"id": "tts", "name": "音声", "state": "not_connected", "label": "未接続"}
+        demo = {"demo": {}, "services": [stopped]}
+        gemma = {"mode": "gemma", "rehearsal": False, "services": [absent, unconnected]}
         manager = ManagerService(self.area)
-        for page, state, right in (
-            (page, {"demo": {}, "services": [stopped]}, True),
-            (b"<html>", {"demo": {}, "services": [stopped]}, False),
-            (page, {"services": [stopped]}, False),
-            (page, {"demo": {}, "services": [stopped, {"id": "image", "state": "ready"}]}, False),
+        for name, mode, app, page, state, expected in (
+            ("デモ（0.3.1までの版）", "demo", "demo", japanese, demo, "デモ・実機未接続。AIは起動していません"),
+            ("デモ", "demo", "demo", japanese, {"mode": "demo", **demo}, "デモ・実機未接続。AIは起動していません"),
+            ("実モデル用", "gemma", "gemma", japanese, gemma, "実モデル用。AIは起動していません（会話：未導入）"),
+            ("日本語でない", "demo", "demo", b"<html>", demo, None),
+            ("デモの状態がない", "demo", "demo", japanese, {"services": [stopped]}, None),
+            ("AIが動いている", "demo", "demo", japanese, {"demo": {}, "services": [stopped, ready]}, None),
+            ("デモを頼んだのに実モデル用", "demo", "gemma", japanese, gemma, None),
+            ("実モデル用を頼んだのにデモ", "gemma", "demo", japanese, {"mode": "demo", **demo}, None),
+            ("実モデル用なのにデモの状態がある", "gemma", "gemma", japanese, {**gemma, "demo": {}}, None),
+            ("頼んでいない模擬試験", "gemma", "gemma", japanese, {**gemma, "rehearsal": True}, None),
+            ("実モデル用でAIが動いている", "gemma", "gemma", japanese, {**gemma, "services": [ready]}, None),
         ):
-            answers = {"/": page, "/api/meta": b'{"version": "1"}', "/api/state": json.dumps(state).encode()}
+            answers = {
+                "/": page,
+                "/api/ping": json.dumps({"app": f"runpod-manager-{app}"}).encode(),
+                "/api/meta": b'{"version": "1"}',
+                "/api/state": json.dumps(state).encode(),
+            }
             given = mock.patch.object(services, "ask", lambda port, method, path, answers=answers: (200, answers[path]))
-            with self.subTest(page=page, state=state), given:
-                if right:
-                    self.assertIn("デモ・実機未接続", manager.verify(1, None))
+            with self.subTest(name), given:
+                choice = Choice(Path(), mode=mode)
+                if expected:
+                    self.assertEqual(manager.verify(1, None, choice, fresh=True), f"版 1。{expected}")
                 else:
                     with self.assertRaises(Problem) as caught:
-                        manager.verify(1, None)
+                        manager.verify(1, None, choice, fresh=True)
                     self.assertEqual(caught.exception.code, "START_FAILED")
 
 

@@ -18,6 +18,8 @@ from restore.problems import Problem, original
 from restore.runtime import Runtime
 from runpod_manager.web.launcher import open_url
 
+from .chat import build
+
 PROJECT = Path(__file__).resolve().parents[1]
 DEFAULT_FOLDER = PROJECT / ".rehearsal"
 STAGE = "予行演習の用意"
@@ -78,6 +80,14 @@ class Stage:
         for number in range(1, 4):
             data = b"".join(hashlib.sha256(f"{number}-{n}".encode()).digest() for n in range(1024))
             store.write_file(folder / f"ダミー 重み{number}.safetensors", data)
+
+    def simulated_chat(self) -> Path:
+        """会話の模擬試験の用意。代わりのモデルは、本物と同じく、永続領域の models の中に置く。"""
+        # 予行演習の用意がなければ、置き場所を作らずに止まる
+        self.kit.check_identity(str(self._settings()["volume_id"]))
+        place = self.folder / "simulated-chat"
+        # 動いている間に作り直すと、届いた内容の控えが消える
+        return place if (place / "rehearsal.json").exists() else build(place, models=self.kit.models)
 
     # --- 一式に入っている復元処理を呼ぶ -------------------------------------
 
