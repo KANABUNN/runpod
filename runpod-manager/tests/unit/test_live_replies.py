@@ -1,11 +1,50 @@
 """実モデル用の画面：返答の受け取り、中断、途中の失敗。"""
 
+import itertools
+import json
 import time
 import unittest
+from typing import Any
 
+from runpod_manager.backend.gemma.sse import Reply, Unreadable
 from tests.live import Live, live, spoken
 
 SLOW = {"piece_seconds": 0.05}
+
+
+def piece(content: str, finish: str | None = None) -> dict[str, Any]:
+    """推論サーバーが送る、返答の1断片。"""
+    return {"choices": [{"index": 0, "delta": {"content": content}, "finish_reason": finish}]}
+
+
+class Pieces(unittest.TestCase):
+    """届いたバイト列の読み方だけを、いろいろな分かれ方で確かめる。"""
+
+    def test_line_endings(self) -> None:
+        """第4回T09：行末の種類が混ざっていても、どこで分かれて届いても、同じ返答になる"""
+        rows = [piece("日本"), piece("語🍎"), piece("です。", "stop"), piece(""), "[DONE]"]
+        for line, blank in itertools.product(("\n", "\r\n", "\r"), repeat=2):
+            if (line, blank) == ("\r", "\n"):
+                continue  # 合わせて1つの行末になる
+            sent = b"".join(
+                f"data: {row if isinstance(row, str) else json.dumps(row, ensure_ascii=False)}{line}{blank}".encode()
+                for row in rows
+            )
+            for size in (1, 2, 3, 7, len(sent)):
+                with self.subTest(line=line, blank=blank, size=size):
+                    reply = Reply()
+                    for start in range(0, len(sent), size):
+                        reply.feed(sent[start : start + size])
+                    self.assertEqual(
+                        (reply.text, reply.finish, reply.ended), ("日本語🍎です。", "stop", True)
+                    )
+
+    def test_text_after_the_end(self) -> None:
+        """第4回T09：終わりを知らせた後に文章が続いたら、正しい返答とはみなさない"""
+        reply = Reply()
+        reply.feed(f"data: {json.dumps(piece('返答', 'stop'))}\n\n".encode())
+        with self.assertRaises(Unreadable):
+            reply.feed(f"data: {json.dumps(piece('続き'))}\n\n".encode())
 
 
 class Replies(unittest.TestCase):

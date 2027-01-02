@@ -176,7 +176,8 @@ class Session:
     def _unfinished(self, bundle: Bundle, gap: Gap) -> str:
         if gap.kind == "absent":
             return f"まだ取得していない。{problems.amount(bundle.bytes)}"
-        return f"途中で止まっている。残りの見込みは {problems.amount(placing.left(bundle, self._kit.models))}"
+        # 別の端末で取得している最中のこともあるので、「止まっている」とは言わない
+        return f"まだ確かめ終えていない。残りの見込みは {problems.amount(placing.left(bundle, self._kit.models))}"
 
     def _confirm(self, waiting: dict[str, Bundle]) -> None:
         for label, bundle in waiting.items():

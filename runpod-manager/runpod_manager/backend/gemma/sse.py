@@ -28,6 +28,7 @@ class EventReader:
         """1件分がそろったものだけを返す。"""
         if self._after_return and chunk.startswith(b"\n"):
             chunk = chunk[1:]  # \r\n の、\n だけが次に届いた
+            self._after_return = False
         if chunk:
             self._after_return = chunk.endswith(b"\r")
         text = (self._rest + chunk).replace(b"\r\n", b"\n").replace(b"\r", b"\n")
@@ -96,7 +97,8 @@ class Reply:
             # reasoning_content（考えている途中の内容）は、読まずに捨てる
             content = (choice.get("delta") or {}).get("content")
             if content is not None:
-                if not isinstance(content, str) or self.finish is not None:
+                # 終わりを知らせた後に、文章の続きが来ることはない。空の文字列だけは、終わりと並んで届くことがある
+                if not isinstance(content, str) or (content and self.finish is not None):
                     raise Unreadable
                 self.text += content
             finish = choice.get("finish_reason")

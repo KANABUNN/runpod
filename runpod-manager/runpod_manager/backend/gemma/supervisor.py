@@ -53,6 +53,7 @@ class Supervisor:
         self._answered_at = 0.0
         # いま進めていることを、やめさせる合図
         self._abandon = threading.Event()
+        self._closing = False
         self._commands: queue.SimpleQueue[tuple[Callable[..., None], threading.Event]] = (
             queue.SimpleQueue()
         )
@@ -72,6 +73,9 @@ class Supervisor:
 
     def _request(self, work: Callable[[threading.Event], None]) -> None:
         with self._lock:
+            if self._closing:
+                return  # 開いたままの画面から届いた要求で、片付けを取り消さない
+            self._closing = work == self._do_close
             self._abandon.set()
             self._abandon = threading.Event()
             self._problem = self._report = None

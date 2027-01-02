@@ -43,7 +43,9 @@ class FailingStarts(unittest.TestCase):
             screen.reopen()
             self.assertEqual(screen.chat["label"], "未導入")
             reason = screen.chat["start_reason"]
-            self.assertIn("準備が、途中で止まっています", reason)
+            # 取得している最中にも同じ表示になるので、止まったとは言わない
+            self.assertIn("準備が、まだ終わっていません", reason)
+            self.assertIn("取得している途中なら、終わるまで待ってください", reason)
             self.assertIn("この画面からは、取得しません", reason)
             self.assertEqual(screen.refused("ai/start", service="chat").message, reason)
             self.assertEqual(screen.received(), [])

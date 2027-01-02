@@ -257,9 +257,11 @@ def _gap(facts: Mapping[str, Any]) -> tuple[str, str]:
         case "absent":
             return f"{what}が、まだ準備されていません。", _SETUP
         case "unfinished":
+            # 取得している最中か、止まったのかは、ここからは見分けられない
             return (
-                f"{what}の準備が、途中で止まっています。確かめ終えた記録がないため、使いません。",
-                f"{_SETUP}取得できているものは、確かめてから再利用します。",
+                f"{what}の準備が、まだ終わっていません。確かめ終えた記録がないため、使いません。",
+                f"取得している途中なら、終わるまで待ってください。止まっていれば、{_SETUP}"
+                "取得できているものは、確かめてから再利用します。",
             )
         case "different":
             return f"{what}の記録が、決めた版と一致しません。", _CHECK_SETUP

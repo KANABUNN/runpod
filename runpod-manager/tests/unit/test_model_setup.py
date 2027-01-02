@@ -349,7 +349,7 @@ class Preparing(Restoring):
         self.assertNotIn("Traceback", text)
         self.assertEqual((self.model / name).stat().st_size, 250_000)
         self.assertEqual(look(LOCK.model, self.kit.models).kind, "unfinished")
-        self.assertIn("途中で止まっている", self.run_model("check", "--offline")[1])
+        self.assertIn("まだ確かめ終えていない", self.run_model("check", "--offline")[1])
         self.refused("verify", expected=("まだ準備が終わっていません",))
         self.distributor.requests.clear()
         self.assertIn("まで置いてあります", self.fetched())

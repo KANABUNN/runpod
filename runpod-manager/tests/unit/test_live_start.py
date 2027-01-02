@@ -1,6 +1,7 @@
 """実モデル用の画面：起動、見張り、終了。模擬の推論サーバーを、本番と同じ手順で動かす。"""
 
 import os
+import threading
 import time
 import unittest
 from dataclasses import replace
@@ -139,6 +140,25 @@ class StartingAndEnding(unittest.TestCase):
             port = screen.runtime.backend.config.port
             screen.close()
             self.assertFalse(screen.runtime.backend.server.alive)
+            other_server(port).close()
+
+    def test_request_while_closing(self) -> None:
+        """第4回T11：管理画面を終えている途中に起動を頼まれても、片付けをやめず、起動もしない"""
+        with live() as screen:
+            screen.start()
+            server, port = screen.runtime.backend.server, screen.runtime.backend.config.port
+            # 見張りの応答を待っている間に、終了と、開いたままの画面からの起動が、続けて届いた
+            busy = threading.Event()
+            server._commands.put((lambda _abandon: busy.wait(20), threading.Event()))
+            closing = threading.Thread(target=screen.close)
+            closing.start()
+            screen.until(lambda: server._commands.qsize() == 1)
+            server.prepare()
+            server.launch()
+            busy.set()
+            closing.join(20)
+            self.assertFalse(server.alive, "推論サーバーが残っています")
+            self.assertEqual(len(screen.received("start")), 1)
             other_server(port).close()
 
 
