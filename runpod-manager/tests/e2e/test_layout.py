@@ -38,8 +38,9 @@ STATES = [
 class StateTest(BrowserTest):
     def show(self, preset: str, route: str, action: str | None) -> None:
         screen = self.screen
-        self.server.post("demo/prepare", preset=preset)
+        # 先に前の画面を離れる。状態を先に変えると、読み込みの途中だった見本画像が、なくなったものとして404になる
         screen.page.goto("about:blank")
+        self.server.post("demo/prepare", preset=preset)
         screen.open(route)
         if action:
             screen.act(action)

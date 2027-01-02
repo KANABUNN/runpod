@@ -29,6 +29,7 @@ _COMMANDS = {
     "verify": "置いてあるものを全部読み、固定表と同じかを確かめる。何も書き込まない",
 }
 _PARTS = {"server": "推論サーバー", "model": "会話AIのモデル"}
+_IDS = {label: id for id, label in _PARTS.items()}
 # 記録はあるのに、いまのファイルと合わない
 _BROKEN = {
     "different": "記録の内容が、固定表と違う",
@@ -52,6 +53,9 @@ class Session:
         self._bundles = {_PARTS[id]: bundles[id] for id in _PARTS if options.only in (None, id)}
         # 指定された保存先そのものだと、確かめ終えたか
         self._identified = False
+        # この実行で、中身を全部読んで固定表と同じだと確かめたものと、照合（verify）で違うと分かったもの
+        self._matched: set[str] = set()
+        self._differing = ""
 
     def run(self) -> int:
         try:
@@ -96,6 +100,7 @@ class Session:
             for label, bundle in waiting.items():
                 self._report.heading(f"{label}（{bundle.repo_id}）")
                 total += placing.fetch(bundle, self._kit.models, self._source, self._say)
+                self._matched.add(label)
         print("\n準備が終わりました。永続領域にあるので、Podを起動し直しても、取得し直す必要はありません。")
         for name, count, seconds in (
             ("取得", total.received_bytes, total.received_seconds),
@@ -110,13 +115,15 @@ class Session:
             raise problems.nothing_to_verify("と".join(waiting))
         self._report.heading("読み直しての照合（何も書き込みません）")
         total = placing.Taken()
-        for bundle in self._bundles.values():
+        for label, bundle in self._bundles.items():
             for file in bundle.files:
                 different, taken = placing.difference(bundle.folder(self._kit.models) / file.name, file, self._say)
                 if different:
+                    self._differing = label
                     raise problems.read_differs(file.name, different)
                 total += taken
                 self._say(f"  {file.name}　固定表と一致しました（{placing.speed(taken.read_bytes, taken.read_seconds)}）。")
+            self._matched.add(label)
         seconds = placing.speed(total.read_bytes, total.read_seconds)
         print(f"\nすべて、固定表と一致しました。読んだ量は {problems.amount(total.read_bytes)}、{seconds}です。")
 
@@ -214,16 +221,20 @@ class Session:
     def _commands(self) -> dict[str, str]:
         """案内に出す操作。どれにも、最初に指定された対象を付けて、取得する範囲が広がらないようにする。
 
+        照合が合わなかったときは、合わなかった対象だけに絞る。`{confirm}` だけは絞らず、最初の範囲を全部照合する。
+
         配布元へ尋ねない（--offline）、確かめ直す（--repair）という頼み方は、同じ操作をやり直すときにも続ける。
         外すと、別の操作になる。容量の点検を省くこと（--skip-space-check）は続けず、そのたびに選んでもらう。
         """
         options = self._options
-        only = f" --only {options.only}" if options.only else ""
+        given = f" --only {options.only}" if options.only else ""
+        only = f" --only {_IDS[self._differing]}" if self._differing else given
         return {
             "check": f"check{only}{' --offline' if options.offline else ''}",
             "fetch": f"fetch{only}{' --repair' if options.repair else ''}",
             "repair": f"fetch{only} --repair",
             "verify": f"verify{only}",
+            "confirm": f"verify{given}",
         }
 
     def _guide(self, text: str) -> str:
@@ -246,11 +257,22 @@ class Session:
         """影響を受けた範囲。決まり文句ではなく、いまの状態を調べて伝える。"""
         if not self._identified:
             return ["永続領域には、何も書き込んでいません。"]
-        lines = []
-        for label, bundle in self._bundles.items():
-            ready = model_lock.inspect(bundle, self._kit.models) is None
-            lines.append(f"{label}は、{'使える状態のままです' if ready else 'まだ使えません。確かめ終えるまで、起動には使われません'}。")
+        lines = [f"{label}は、{self._state(label, bundle)}。" for label, bundle in self._bundles.items()]
         return [*lines, "復元用の一式、設定、動いている管理画面とJupyterLabには、影響しません。"]
+
+    def _state(self, label: str, bundle: Bundle) -> str:
+        """いま、起動に使えるか。
+
+        `inspect` が見るのは、記録と大きさだけ。同じ大きさのまま中身が変わっても、「使える」という答えになる。
+        そこで、中身を読み直す操作（verify と --repair）では、読み直した結果がそろうまで「使える」とは言わない。
+        """
+        if label == self._differing:
+            return "中身が固定表と一致していません。一致を確かめるまで、起動には使わないでください"
+        if model_lock.inspect(bundle, self._kit.models):
+            return "まだ使えません。確かめ終えるまで、起動には使われません"
+        if (self._options.command == "verify" or self._options.repair) and label not in self._matched:
+            return "まだ読み直し終えていないため、固定表と一致するか分かりません"
+        return "使える状態のままです"
 
     def _explain(self, problem: Problem) -> None:
         explain(problem, self._effects(), [self._guide(line) for line in problem.next])
