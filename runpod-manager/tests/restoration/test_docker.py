@@ -7,6 +7,7 @@ Pythonが入っていないコンテナーに、一式のフォルダーを /wor
 import json
 import re
 import secrets
+import shutil
 import subprocess
 import tempfile
 import time
@@ -15,7 +16,8 @@ from pathlib import Path
 
 from prepare.__main__ import prepare
 from restore.area import remove
-from restore.kit import Kit
+from restore.kit import CHECKSUMS, RESTORER, Kit
+from runpod_manager import __version__
 from tests.restoration.linux import IMAGE
 from tests.restoration.support import DOWNLOADS, PROJECT, Result, add_old_release, fact, run
 from tests.restoring import snapshot
@@ -53,11 +55,16 @@ class InContainer(unittest.TestCase):
 
     @classmethod
     def launch(cls, places: dict[str, Path], *command: str, writable: bool = False) -> None:
-        """一時ディスクが空の、新しいコンテナー。ネットワークはつながない。`places` は、中での場所と、このPCでの場所。"""
+        """一時ディスクが空の、新しいコンテナー。ネットワークはつながない。`places` は、中での場所と、このPCでの場所。
+
+        `writable` で書き込めるようになるのは、/workspace だけ。
+        """
         cls.discard()
         name = f"runpod-manager-restore-{secrets.token_hex(4)}"
-        end = "" if writable else ",readonly"
-        mounts = [part for to, source in places.items() for part in ("--mount", f"type=bind,source={source},target={to}{end}")]
+        mounts = []
+        for to, source in places.items():
+            end = "" if writable and to == "/workspace" else ",readonly"
+            mounts += ["--mount", f"type=bind,source={source},target={to}{end}"]
         subprocess.run(
             ["docker", "run", "--detach", "--rm", "--pull", "never", "--network", "none", "--name", name,
              *mounts, "--entrypoint", command[0], IMAGE, *command[1:]],
@@ -202,10 +209,11 @@ class WithoutPython(InContainer):
         self.assertEqual(len(re.findall(r": OK$", checked.text, re.MULTILINE)), len(Kit(self.persistent).releases()[0].checksums))
 
 
-class Update(InContainer):
-    """0.3.1 が入っているボリュームに 0.4.0 を加えて、行き来する。1から順に、続きとして行う。
+class WithOldRelease(InContainer):
+    """0.3.1 だけが入っているボリュームと、PCから送って展開した新しい版。試験は、受け継いだ側に書く。
 
-    0.3.1 は、基準コミットのソースと準備の処理で作る。Podと同じく、入口（restore.sh）も前の版のままにする。
+    0.3.1 は、基準コミットのソースと準備の処理で作る。新しい版は、手順書と同じく、手元のPCの写しで準備し、
+    その版のフォルダーだけを取り出す。ボリュームの入口（restore.sh）は、前の版のままになる。
     """
 
     @classmethod
@@ -218,19 +226,43 @@ class Update(InContainer):
         cls.addClassCleanup(cls.discard)
         cls.old = add_old_release(cls.persistent, "linux-x86_64")
         cls.kit = Kit(cls.persistent)
+        cls.pc = cls.root / "PCの 写し"
+        shutil.copytree(cls.kit.setup, cls.pc / "setup")
+        cls.volume_id, cls.release = prepare(cls.pc, ["linux-x86_64"], downloads=DOWNLOADS, offline=True)
+        place = Path("setup", "releases", cls.release)
+        cls.sent = cls.root / "展開した 一式"
+        shutil.copytree(cls.pc / place, cls.sent / place)
+        cls.added = cls.persistent / place
+        cls.names = sorted(path.name for path in (cls.sent / place).iterdir())
         (cls.kit.models / "ダミー モデル.safetensors").write_bytes(b"model" * 1000)
         (cls.kit.settings / "manager" / "appearance.json").write_text('{"theme": "dark"}', encoding="utf-8")
         cls.before = snapshot(cls.persistent)
-        entry = (cls.kit.setup / "restore.sh").read_bytes()
-        cls.volume_id, cls.release = prepare(cls.persistent, ["linux-x86_64"], downloads=DOWNLOADS, offline=True)
-        (cls.kit.setup / "restore.sh").write_bytes(entry)
-        cls.after = snapshot(cls.persistent)
-        cls.launch({"/workspace": cls.persistent}, "sleep", "900")
+
+    @classmethod
+    def create(cls, *, writable: bool = False) -> None:
+        cls.launch({"/workspace": cls.persistent, "/root/kit": cls.sent}, "sleep", "900", writable=writable)
+
+    @property
+    def sent_entry(self) -> str:
+        """送った一式の、版のフォルダーにある入口。"""
+        return f"/root/kit/setup/releases/{self.release}/restore.sh"
+
+    @property
+    def places(self) -> tuple[str, ...]:
+        return ("--persistent", "/workspace", "--temporary", "/opt/ai", "--volume-id", self.volume_id)
 
     def call(self, *words: str, entry: str = ENTRY) -> Result:
-        return self.inside(
-            "sh", entry, *words, "--persistent", "/workspace", "--temporary", "/opt/ai", "--volume-id", self.volume_id
-        )
+        return self.inside("sh", entry, *words, *self.places)
+
+    def add(self, *words: str) -> Result:
+        return self.call("release", *words, entry=self.sent_entry)
+
+    def assert_existing_kept(self) -> dict[str, tuple[int, str]]:
+        """前からあるファイルは、更新日時も中身も変わらない。新しい版のフォルダーのほかに、増えたものもない。"""
+        now = snapshot(self.persistent)
+        inside = f"setup/releases/{self.release}/"
+        self.assertEqual({name: value for name, value in now.items() if not name.startswith(inside)}, self.before)
+        return now
 
     def state(self) -> dict:
         """動いている管理画面の状態。どちらの版のPythonからでも尋ねられる。"""
@@ -251,9 +283,13 @@ class Update(InContainer):
         self.assertIn("demo", state)
         self.assertEqual(state["appearance"]["theme"], "dark")
 
+
+class Update(WithOldRelease):
+    """0.3.1 が入っているボリュームに新しい版を加えて、行き来する。1から順に、続きとして行う。"""
+
     def assert_new(self) -> None:
         state = self.state()
-        self.assertEqual((state["version"], state["app"], state["mode"]), ("0.4.0", "runpod-manager-gemma", "gemma"))
+        self.assertEqual((state["version"], state["app"], state["mode"]), (__version__, "runpod-manager-gemma", "gemma"))
         self.assertNotIn("demo", state)
         labels = {service["id"]: service["label"] for service in state["services"]}
         self.assertEqual(labels.pop("chat"), "未導入")
@@ -261,10 +297,33 @@ class Update(InContainer):
         self.assertEqual(state["appearance"]["theme"], "dark")
 
     def test_1_new_release_is_added(self) -> None:
-        """第4回T11：新しい版は別の番号で加わり、前の版、設定、モデル、識別番号は1バイトも変わらない"""
-        self.assertEqual((self.old, self.release), ("0001-0.3.1", "0002-0.4.0"))
-        kept = {name: value for name, value in self.before.items() if name != "setup/README.md"}
-        self.assertEqual({name: self.after[name][1] for name in kept}, {name: value[1] for name, value in kept.items()})
+        """第4回修正B：Pythonのないコンテナーでも、送った一式だけで点検して加えられる。共通の入口も手引きも、前の版のまま変わらない"""
+        self.assertEqual((self.old, self.release), ("0001-0.3.1", f"0002-{__version__}"))
+        self.create()
+        checked = self.add()
+        self.assertEqual(checked.code, 0, checked.text)
+        for part in ("加えられます。何も書き込んでいません。", f"{self.old}。7件とも、中身まで照合表と一致"):
+            self.assertIn(part, checked.text)
+        self.assertRegex(checked.text, r"合格 +復元元の接続 +/workspace にマウントされている")
+        self.create(writable=True)
+        done = self.add("add")
+        self.assertEqual(done.code, 0, done.text)
+        self.assertIn("加え終わりました。8件とも、永続領域から読み直して、送った版と一致しました。", done.text)
+        self.assertNotIn("まだ確かめられません", done.text)
+        type(self).after = self.assert_existing_kept()
+        self.assertEqual(set(self.after) - set(self.before), {f"setup/releases/{self.release}/{name}" for name in self.names})
+        for name in ("restore.sh", "README.md"):  # 手元のPCの写しでは、準備の処理が新しくしている
+            self.assertNotEqual((self.pc / "setup" / name).read_bytes(), (self.kit.setup / name).read_bytes())
+        # 標準の道具だけでも、同じことを確かめられる
+        listed = self.inside("sh", "-c", f"cd /workspace/setup/releases/{self.release} && sha256sum -c checksums.txt")
+        self.assertEqual((listed.code, listed.text.count(": OK\n")), (0, 7), listed.text)
+        again = self.add("add")
+        self.assertEqual(again.code, 1, again.text)
+        self.assertIn("同じ名前の版", again.text)
+        self.assertEqual(self.add("check").code, 0)
+        self.assertEqual(snapshot(self.persistent), self.after)
+        # ここから先は、書き込めない接続で行う
+        self.create()
 
     def test_2_old_then_new(self) -> None:
         """第4回T11：前の版で動いているところから、実モデル用の新しい版へ切り替わる。モデルがなければ「未導入」と表示する"""
@@ -318,6 +377,65 @@ class Update(InContainer):
         listed = self.inside("sh", "-c", "for f in /proc/[0-9]*/exe; do readlink $f; done; true").text
         self.assertNotIn("/opt/ai/", listed)
         self.assertEqual(snapshot(self.persistent), self.after, "永続領域が変わっています")
+
+
+class InterruptedUpdate(WithOldRelease):
+    """新しい版を加えている途中でPodが止まったボリューム。1から順に、続きとして行う。"""
+
+    def start(self, *words: str) -> Result:
+        done = self.call("start", *words)
+        self.assertEqual(done.code, 0, done.text)
+        self.assertRegex(done.text, rf"合格 +使う版 +{re.escape(self.old)}（")
+        self.assert_old()
+        return done
+
+    def test_1_killed_while_adding(self) -> None:
+        """第4回修正B：新しい版を書いている途中で止まっても、作り直したPodで、いつもの起動が前の版で成功する"""
+        self.create(writable=True)
+        folder = f"/workspace/setup/releases/{self.release}"
+        adding = " ".join(("sh", self.sent_entry, "release", "add", *self.places))
+        # 大きいファイルを書き始めたら、コンテナーの中の処理をすべて強制終了する
+        self.inside("sh", "-c", f"{adding} & until [ -e {folder}/python-linux-x86_64.tar.gz ]; do sleep 0.01; done; kill -9 -1")
+        self.discard()
+        left = {path.name for path in self.added.iterdir()}
+        self.assertIn("python-linux-x86_64.tar.gz", left)
+        self.assertFalse(left & {CHECKSUMS, RESTORER, "restore.sh"}, "書き終えた後に止めています")
+        type(self).after = self.assert_existing_kept()
+        self.create()
+        self.assertIn(f"準備が途中で止まっているため、使わない：{self.release}", self.start().text)
+
+    def test_2_shown_way_back(self) -> None:
+        """第4回修正B：新しい版の restore.sh がなくても、案内されたコマンドをそのまま実行して、前の版で使える"""
+        refused = self.add("add")
+        self.assertEqual(refused.code, 1, refused.text)
+        for part in ("同じ名前の版", "照合表がない", "番号を1つ進めた版", "永続領域には、何も書き込んでいません。"):
+            self.assertIn(part, refused.text)
+        checked = self.add("check")
+        self.assertEqual(checked.code, 1, checked.text)
+        for name in (CHECKSUMS, RESTORER, "restore.sh"):
+            self.assertIn(f"{name}：ありません", checked.text)
+        [command] = re.findall(r"前の版で使うときは、(sh .+) を実行してください。", checked.text)
+        self.assertEqual(command, " ".join(("sh", ENTRY, "start", "--release", self.old, *self.places)))
+        self.create()
+        done = self.inside("sh", "-c", command)
+        self.assertEqual(done.code, 0, done.text)
+        self.assert_old()
+        self.assertEqual(snapshot(self.persistent), self.after)
+
+    def test_3_table_appears_first(self) -> None:
+        """第4回修正B：別のPodから見て照合表が先に現れると、版を指定しない起動は止まるが、前の版を指定すれば起動できる"""
+        # 現れる順番までは保証できないので、いちばん悪い並びを作る
+        for path in self.added.iterdir():
+            path.unlink()
+        for name in (CHECKSUMS, RESTORER):
+            shutil.copy(self.sent / "setup" / "releases" / self.release / name, self.added)
+        self.create()
+        done = self.call("start")
+        self.assertEqual(done.code, 1, done.text)
+        # Pythonのないコンテナーでは、新しい版に入っているはずのPythonを使おうとして止まる
+        self.assertIn(f"/{self.release}/python-linux-x86_64.tar.gz がないか、壊れています。", done.text)
+        self.assertNotEqual(self.inside("test", "-e", "/opt/ai").code, 0, "一時領域を作っています")
+        self.start("--release", self.old)
 
 
 class AtStartup(InContainer):

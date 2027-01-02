@@ -60,9 +60,7 @@ class Session:
             self._explain(problem)
             return 1
         except KeyboardInterrupt:
-            print("\n中断しました。受け取ったところまでは、次の fetch で、確かめてから使います。")
-            for line in self._effects():
-                print(f"  {line}")
+            self._interrupted()
             return 130
         except Exception as error:
             self._explain(unexpected(self._report.stage, error))
@@ -82,8 +80,8 @@ class Session:
         else:
             self._confirm(waiting)
         needed = self._space(waiting)
-        print(f"\n準備は、まだ終わっていません。取得するのは {problems.amount(needed)} です。")
-        print(f"取得するには、次を実行します。\n  {self._me} fetch{self._only}")
+        print(f"\n準備は、まだ終わっていません。取得するのは、{'と'.join(waiting)}の {problems.amount(needed)} です。")
+        print(f"取得するには、次を実行します。\n  {self._guide('{fetch}')}")
 
     def _fetch(self) -> None:
         options = self._options
@@ -213,12 +211,30 @@ class Session:
         print(text, flush=True)
 
     @property
-    def _only(self) -> str:
-        return f" --only {self._options.only}" if self._options.only else ""
+    def _commands(self) -> dict[str, str]:
+        """案内に出す操作。どれにも、最初に指定された対象を付けて、取得する範囲が広がらないようにする。
+
+        配布元へ尋ねない（--offline）、確かめ直す（--repair）という頼み方は、同じ操作をやり直すときにも続ける。
+        外すと、別の操作になる。容量の点検を省くこと（--skip-space-check）は続けず、そのたびに選んでもらう。
+        """
+        options = self._options
+        only = f" --only {options.only}" if options.only else ""
+        return {
+            "check": f"check{only}{' --offline' if options.offline else ''}",
+            "fetch": f"fetch{only}{' --repair' if options.repair else ''}",
+            "repair": f"fetch{only} --repair",
+            "verify": f"verify{only}",
+        }
+
+    def _guide(self, text: str) -> str:
+        """案内の `{fetch}` などを、利用者がそのまま実行できるコマンドに置き換える。"""
+        for name, command in self._commands.items():
+            text = text.replace(f"{{{name}}}", f"{{me}} {command}")
+        return fit(text, self._me, rehearsal=bool(self._options.called_as))
 
     @property
     def _me(self) -> str:
-        """利用者がそのまま実行できる、このコマンドの呼び出し方。"""
+        """このコマンドの呼び出し方。対象は入っていないので、案内には `_guide` を使う。"""
         options = self._options
         if options.called_as:
             return options.called_as
@@ -237,9 +253,18 @@ class Session:
         return [*lines, "復元用の一式、設定、動いている管理画面とJupyterLabには、影響しません。"]
 
     def _explain(self, problem: Problem) -> None:
-        remedies = [fit(line, self._me, rehearsal=bool(self._options.called_as)) for line in problem.next]
-        explain(problem, self._effects(), remedies)
+        explain(problem, self._effects(), [self._guide(line) for line in problem.next])
         sys.stdout.flush()
+
+    def _interrupted(self) -> None:
+        command = self._options.command
+        if command == "fetch":
+            about = "続けるときは、次を実行します。受け取ったところまでは、確かめてから使います。"
+        else:
+            about = "やり直すときは、次を実行します。"
+        print(f"\n中断しました。{about}\n  {self._guide(f'{{{command}}}')}")
+        for line in self._effects():
+            print(f"  {line}")
 
 
 def _describe(gap: Gap) -> str:
@@ -258,9 +283,9 @@ def _parse(arguments: Sequence[str]) -> argparse.Namespace:
     add("--persistent", type=place, required=True, metavar="フォルダー", help="永続領域のマウント先。この中の models に置く")
     add("--temporary", type=place, required=True, metavar="フォルダー", help="一時領域。同時に2つ動かないようにする目印だけを置く")
     add("--volume-id", required=True, type=_volume_id, metavar="番号", help="保存先の識別番号")
-    add("--only", choices=_PARTS, metavar="種類", help="server は推論サーバーだけ、model はモデルだけ")
+    add("--only", choices=_PARTS, metavar="種類", help="server は推論サーバーだけ、model はモデルだけ（初期値は両方）")
     add("--offline", action="store_true", help="check で、配布元へ尋ねずに、置いてあるものだけを点検する")
-    add("--repair", action="store_true", help="fetch で、確かめ終えたものも全部読み直し、固定表と違うファイルだけを取得し直す")
+    add("--repair", action="store_true", help="fetch で、確かめ終えたものも読み直し、固定表と違うものも取得し直す")
     add("--skip-space-check", action="store_true", help="fetch で、空き容量が足りないと表示されても続ける")
     add("--rehearsal", action="store_true", help="予行演習。普通のフォルダーをボリュームの代わりに使う")
     add("--called-as", default="", help=argparse.SUPPRESS)

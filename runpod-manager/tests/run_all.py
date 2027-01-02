@@ -92,6 +92,14 @@ TABLES = (
         "本番と同じ手順で起動し、127.0.0.1 の中だけで通信しています。返答は「模擬試験の返答」で、"
         "本物のモデルの品質、速度、VRAMの使用量は確かめていません。",
     ),
+    (
+        "第4回修正",
+        "第4回レビューの修正（A・B）",
+        "Aは、モデルの準備が失敗したときの案内に、元の取得対象（`--only`）が残ること、"
+        "Bは、新しい版を永続領域に加えるときに、照合表を最後に置くことです。"
+        "Aは、127.0.0.1 の中だけで動く代わりの配布元を、Bは、このPCのフォルダーを使っています。"
+        "Bのうち、0.3.1の本物の入口と、本物のマウントを使う試験は [復元試験結果.md](復元試験結果.md) にあります。",
+    ),
 )
 MARK = "@@result "
 WORDS = {
@@ -232,7 +240,7 @@ def run_group(name: str, command: list[str] | None = None) -> tuple[list[Row], s
 
 def number_of(row: Row) -> str | None:
     """説明の先頭に書いた、合格条件やレビューなどの番号。"""
-    found = re.match(r"(T\d\d|レビュー\d|保存\d\d|復元\d\d|第4回T\d\d)：", row["title"])
+    found = re.match(r"(T\d\d|レビュー\d|保存\d\d|復元\d\d|第4回T\d\d|第4回修正[AB])：", row["title"])
     return found.group(1) if found else None
 
 

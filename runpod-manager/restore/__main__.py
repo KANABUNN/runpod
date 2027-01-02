@@ -1,6 +1,8 @@
 """`python restore.pyz 操作` または `python -m restore 操作` で動かす。
 
-モデルの準備（model）だけは、外部と通信し、時間もかかるため、別の処理に分けてある。
+永続領域に書き込む2つの操作は、別の処理に分けてある。
+    model     会話AIのモデルの準備。これだけが、外部と通信する
+    release   PCから送った新しい版を加える
 """
 
 import sys
@@ -11,6 +13,11 @@ if sys.version_info < (3, 12):
 
 if sys.argv[1:2] == ["model"]:
     from model_setup.cli import main
+
+    sys.exit(main(sys.argv[2:]))
+
+if sys.argv[1:2] == ["release"]:
+    from restore.release import main
 
     sys.exit(main(sys.argv[2:]))
 

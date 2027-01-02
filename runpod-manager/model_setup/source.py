@@ -185,7 +185,8 @@ class Source:
         position = start if response.status == 206 else 0
         if (total := _total(response, position)) not in (None, file.bytes):
             response.close()
-            raise problems.received_differs(file.name, f"配布元の示す大きさが {total:,} バイト")
+            detail = f"大きさ：固定表は {file.bytes:,} バイト、配布元は {total:,} バイト"
+            raise problems.offer_differs(host, file.name, "頼んだ位置からの続きではありません" if total < 0 else detail)
         return Body(response, position)
 
 

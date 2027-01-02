@@ -1,6 +1,6 @@
 [project]
 name = "runpod-manager"
-version = "0.4.0"
+version = "0.4.1"
 description = "Runpod 統合管理画面（デモと、同じPodの中の会話AIへの接続）"
 readme = "README.md"
 requires-python = ">=3.12"

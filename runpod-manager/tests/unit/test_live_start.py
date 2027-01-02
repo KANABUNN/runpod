@@ -106,6 +106,7 @@ class StartingAndEnding(unittest.TestCase):
             assert failure is not None
             self.assertEqual(failure["code"], "VRAM_RELEASE_TIMEOUT")
             self.assertIn("9,412 MiB", failure["cause"])
+            screen.wait_longer(vram_release=60)
             screen.behave()
             screen.run("ai/recover", action="release")
             screen.until(lambda: screen.chat["state"] == "stopped")
