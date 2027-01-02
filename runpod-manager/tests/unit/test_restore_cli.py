@@ -301,7 +301,8 @@ class Isolation(unittest.TestCase):
         for path in RESTORE.glob("*.py"):
             with self.subTest(file=path.name):
                 found = self.imports(path)
-                outside = {n for n in found if n.split(".")[0] not in sys.stdlib_module_names} - {"restore.cli"}
+                outside = {n for n in found if n.split(".")[0] not in sys.stdlib_module_names}
+                outside -= {"restore.cli", "restore.release"}
                 # モデルの準備は、頼まれたときにだけ、別の処理として動かす
                 outside -= {"model_setup.cli"} if path.name == "__main__.py" else set()
                 # 復元したPythonの中でだけ使う、JupyterLabの部品

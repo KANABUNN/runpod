@@ -21,7 +21,7 @@ from runpod_manager import __version__
 
 PLACE = PROJECT / "docs" / "復元用ファイルの一覧.md"
 _ABOUT = {
-    "restorer": "復元処理と、モデルの準備の本体",
+    "restorer": "復元処理、モデルの準備、新しい版を加える操作の本体",
     "manager": "統合管理画面（デモと実モデル用）",
     "japanese": "日本語フォント",
     "python": "Python本体",

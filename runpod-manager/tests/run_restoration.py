@@ -43,8 +43,8 @@ OTHERS = {
     "windows": [
         f"{_WINDOWS}.{name}" for name in ("Faults", "Interrupted", "InterruptedLate", "BrokenUpdate", "Reset", "ChatMode")
     ],
-    "linux": [f"{_LINUX}.{name}" for name in ("Faults", "Interrupted", "Screens", "ChatMode")],
-    "docker": [f"{_DOCKER}.{name}" for name in ("AtStartup", "Update")],
+    "linux": [f"{_LINUX}.{name}" for name in ("Faults", "Interrupted", "NewRelease", "Screens", "ChatMode")],
+    "docker": [f"{_DOCKER}.{name}" for name in ("AtStartup", "Update", "InterruptedUpdate")],
 }
 NAMES = {"windows": "Windows", "linux": "WSL", "docker": "Docker"}
 TITLES = {
@@ -56,6 +56,7 @@ TITLES = {
     "復元06": "日本語表示",
     "復元07": "既存機能と隔離",
     "第4回T11": "実モデル用の画面、会話AIの終了、前の版との行き来",
+    "第4回修正B": "新しい版を永続領域に加える",
 }
 KINDS = """
 | 項目 | 区別 | 内容 |

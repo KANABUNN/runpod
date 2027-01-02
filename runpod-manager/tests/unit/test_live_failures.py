@@ -145,6 +145,7 @@ class FailingStarts(unittest.TestCase):
         """第4回T03：上限の時間までに読み込みが終わらなければ、失敗として伝える"""
         with live(load_seconds=60, waits={"launch": 1.0}) as screen:
             self.fails(screen, "AI_START_TIMEOUT", "1秒待っても応答がありません")
+            screen.wait_longer(launch=60)
             self.recovers(screen)
 
 

@@ -8,7 +8,6 @@
 置いてある分を読んで確かめてから、続きを受け取る。
 """
 
-import errno
 import hashlib
 import json
 import os
@@ -21,6 +20,7 @@ from pathlib import Path
 from model_lock import RECORD, Bundle, LockedFile, inspect
 from restore import store
 from restore.problems import is_disk_full
+from restore.store import drop_cache, sync
 
 from . import problems
 from .source import Interrupted, Source
@@ -168,10 +168,10 @@ def _prepare(path: Path, bundle: Bundle, file: LockedFile, source: Source, say: 
     # 先に記録を外す。この後どこで止まっても、書きかけのものが、完成したものと扱われることはない
     path.with_name(RECORD).unlink(missing_ok=True)
     taken += _receive(path, bundle, file, source, say, found)
-    _drop_cache(path)
+    drop_cache(path)
     different, read = difference(path, file, say)
     if different:
-        raise problems.read_differs(file.name, different)
+        raise problems.not_settled(file.name, different)
     say(f"  {file.name}　永続領域から読み直して、固定表と一致しました（{speed(read.read_bytes, read.read_seconds)}）。")
     return taken + read
 
@@ -221,29 +221,10 @@ def _receive_from(path: Path, bundle: Bundle, file: LockedFile, source: Source, 
                 time.sleep(_WAITS[tries])
                 tries += 1
         writer.flush()
-        _sync(writer.fileno())
+        sync(writer.fileno())
     finally:
         writer.close()
     if digest.hexdigest() != file.sha256:
         raise problems.received_differs(file.name, "大きさは同じで、中身のハッシュ値が違います")
     say(f"  {file.name}　受け取りました（{speed(meter.moved, meter.seconds)}）。")
     return Taken(received_bytes=meter.moved, received_seconds=meter.seconds)
-
-
-def _sync(number: int) -> None:
-    """保存先まで届かせる。受け付けない保存先では、閉じたときに届く。"""
-    try:
-        os.fsync(number)
-    except OSError as error:
-        if error.errno not in (errno.EINVAL, errno.ENOSYS, errno.ENOTSUP):
-            raise
-
-
-def _drop_cache(path: Path) -> None:
-    """書いたばかりの内容を、このPodのメモリーからではなく、保存先から読み直せるようにする。"""
-    if advise := getattr(os, "posix_fadvise", None):
-        try:
-            with path.open("rb") as file:
-                advise(file.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
-        except OSError:
-            pass

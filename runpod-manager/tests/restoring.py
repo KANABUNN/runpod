@@ -168,7 +168,7 @@ def add_release(persistent: Path, downloads: Path, mark: str = "1", python: byte
 
 
 @functools.cache
-def _ready_made() -> tuple[Path, str, str]:
+def ready_made() -> tuple[Path, str, str]:
     """1度だけ作って、試験ごとに写して使う一式。"""
     folder = Path(tempfile.mkdtemp(prefix="runpod-manager-unit-"))
     atexit.register(shutil.rmtree, folder, ignore_errors=True)
@@ -188,7 +188,7 @@ class Restoring(unittest.TestCase):
         self.temporary = self.folder / "一時 領域"
         self.kit = Kit(self.persistent)
         self.area = Area(self.temporary)
-        made, self.volume_id, self.release = _ready_made()
+        made, self.volume_id, self.release = ready_made()
         shutil.copytree(made / "persistent", self.persistent)
         (self.kit.models / "ダミー モデル.safetensors").write_bytes(b"model" * 100)
 
@@ -237,8 +237,7 @@ class Restoring(unittest.TestCase):
             self.assertIn(title, text)
         for part in expected:
             self.assertIn(part, text)
-        self.assertNotIn("{me}", text)
-        self.assertNotIn("{prepare}", text)
+        self.assertNotRegex(text, r"\{[a-z]+\}", "置き換わっていない言葉が残っています")
         self.assertNotIn("Traceback", text)
 
 

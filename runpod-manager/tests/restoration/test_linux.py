@@ -8,6 +8,7 @@ import http.client
 import json
 import os
 import re
+import shutil
 import signal
 import socket
 import subprocess
@@ -22,7 +23,7 @@ from rehearsal import chat
 from restore import processes
 from restore.area import Area, remove
 from restore.japanese import GUIDE
-from restore.kit import Kit
+from restore.kit import CHECKSUMS, RESTORER, VOLUME, Kit, read_checksums
 from restore.machine import Machine
 from restore.runtime import INFERENCE
 from restore.services import ask
@@ -368,6 +369,112 @@ class Interrupted(InNamespace):
         status = self.call("status")
         self.assertEqual(status.text.count("停止中"), 2, status.text)
         self.assert_explained(self.call("switch", self.release), "すぐに使える版")
+
+
+class NewRelease(InNamespace):
+    """送った新しい版を、本物のマウントに加える。1から順に、続きとして行う。"""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        cls.old = cls.release
+        # 手元のPCの写し。識別番号と、前からある版の名前があれば、次の番号の版を準備できる
+        pc = cls.root / "PCの 写し"
+        (pc / "setup" / "releases" / cls.old).mkdir(parents=True)
+        shutil.copy(cls.kit.setup / VOLUME, pc / "setup")
+        done = run([
+            sys.executable, "-B", "-m", "prepare", "--to", str(pc), "--downloads", str(DOWNLOADS), "--offline",
+        ])  # fmt: skip
+        if done.code:
+            raise AssertionError(done.text)
+        cls.new = re.search(r"版 (\S+) を準備しました", done.text).group(1)
+        cls.sent = pc / "setup" / "releases" / cls.new
+        cls.added = cls.kit.releases_folder / cls.new
+        cls.before = snapshot(cls.workspace)
+
+    def release_command(self, *words: str) -> list[str]:
+        return ["sh", str(self.sent / "restore.sh"), *self.command("release", *words)[2:]]
+
+    def assert_used(self, name: str) -> None:
+        """前からある入口で、版を指定せずに起動したときに使われる版。前からあるものは、変わっていない。"""
+        done = self.call("check")
+        self.assertEqual(done.code, 0, done.text)
+        self.assertRegex(done.text, rf"合格 +使う版 +{re.escape(name)}（")
+        now = snapshot(self.workspace)
+        inside = self.added.relative_to(self.workspace).as_posix()
+        self.assertEqual({key: value for key, value in now.items() if not key.startswith(f"{inside}/")}, self.before)
+
+    def test_1_only_reads(self) -> None:
+        """第4回修正B：点検は、書き込めない接続でも最後まで進む。加える操作は、フォルダーを作れないことを示して止まる"""
+        remount(self.workspace, "ro")
+        try:
+            done = run(self.release_command("check"))
+            self.assertEqual(done.code, 0, done.text)
+            self.assertRegex(done.text, r"合格 +復元元の接続 .*（tmpfs）")
+            self.assertIn("加えられます。何も書き込んでいません。", done.text)
+            done = run(self.release_command("add"))
+            self.assert_explained(done, "を作れません", "Read-only file system", "永続領域には、何も書き込んでいません。")
+        finally:
+            remount(self.workspace, "rw")
+        self.assertFalse(self.added.exists())
+        self.assertFalse(self.temporary.exists(), "一時領域を作っています")
+
+    def test_2_killed_at_every_file(self) -> None:
+        """第4回修正B：どのファイルを書いているときに強制終了しても、照合表がそろうまでは、前の版が使われる"""
+        names = sorted(path.name for path in self.sent.iterdir() if path.name != CHECKSUMS)
+        steps = [*(f"{name} を書く" for name in names), f"{len(names)}件を、永続領域から読み直す", f"{CHECKSUMS} を書く"]
+        for step in steps:
+            with self.subTest(step=step):
+                killed_at(self.release_command("add"), step, 0, group=signal.SIGKILL)
+                table = self.added / CHECKSUMS
+                complete = table.exists() and read_checksums(table.read_text(encoding="utf-8")) is not None
+                self.assertLessEqual(complete, step == steps[-1], "照合表が、先に置かれています")
+                self.assert_used(self.new if complete else self.old)
+                self.assertEqual(run(self.release_command("check")).code, 0 if complete else 1)
+                shutil.rmtree(self.added)
+
+    def test_3_disk_becomes_full(self) -> None:
+        """第4回修正B：本当に空きがなければ書く前に止まる。点検を省いて途中でいっぱいになっても、前の版はそのまま使える"""
+        filler = self.workspace / "ほかのファイル"
+        space = os.statvfs(self.workspace)
+        with filler.open("wb") as file:
+            os.posix_fallocate(file.fileno(), 0, space.f_bavail * space.f_frsize - 40 * MIB)
+        try:
+            self.assert_explained(run(self.release_command("add")), "永続領域の空きが足りません", "空きは 40 MiB")
+            self.assertFalse(self.added.exists())
+            done = run(self.release_command("add", "--skip-space-check"))
+            self.assert_explained(done, "空きがなくなり", "No space left on device", "照合表を置いていないので、使われません。")
+            self.assertFalse((self.added / CHECKSUMS).exists())
+        finally:
+            filler.unlink()
+        self.assert_used(self.old)
+        shutil.rmtree(self.added)
+
+    def test_4_table_appears_first(self) -> None:
+        """第4回修正B：照合表と復元処理だけが先に現れると、版を指定しない点検は止まるが、前の版を指定すれば復元できる"""
+        self.added.mkdir()
+        for name in (CHECKSUMS, RESTORER):
+            shutil.copy(self.sent / name, self.added)
+        self.assert_explained(self.call("check"), f"版 {self.new} の配布物 manifest.json がありません。", "終わるのを待って")
+        done = self.call("check", "--release", self.old)
+        self.assertEqual(done.code, 0, done.text)
+        self.assertRegex(done.text, rf"合格 +使う版 +{re.escape(self.old)}（")
+        self.assert_explained(run(self.release_command("check")), "そろっていない", "manifest.json：ありません")
+        shutil.rmtree(self.added)
+
+    def test_5_added(self) -> None:
+        """第4回修正B：最後まで加えると、前からある入口でも、版を指定しなければ新しい版が、指定すれば前の版が使われる"""
+        done = run(self.release_command("add"))
+        self.assertEqual(done.code, 0, done.text)
+        self.assertIn(f"版を指定せずに起動すると、{self.new} が使われます。", done.text)
+        self.assertIn(f"sh {self.kit.setup / 'restore.sh'} start --release {self.old} --persistent", done.text)
+        self.assert_used(self.new)
+        done = self.call("check", "--release", self.old)
+        self.assertEqual(done.code, 0, done.text)
+        listed = subprocess.run(["sha256sum", "-c", CHECKSUMS], cwd=self.added, capture_output=True, text=True)
+        self.assertEqual((listed.returncode, listed.stdout.count(": OK\n")), (0, 7), listed.stdout)
+        self.assertEqual(run(self.release_command("check")).code, 0)
+        self.assert_explained(run(self.release_command("add")), "同じ名前の版", "照合表がある")
 
 
 class ChatMode(InNamespace):

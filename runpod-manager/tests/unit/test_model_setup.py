@@ -13,11 +13,14 @@ import io
 import json
 import os
 import re
+import shlex
+import shutil
 import ssl
 import threading
 import unittest
 import urllib.error
 import urllib.request
+from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -27,7 +30,6 @@ import model_setup
 from model_lock import RECORD, load, parse
 from model_lock import inspect as look
 from model_setup import cli, place, problems, source
-from restore import cli as restore_cli
 from restore.area import try_lock
 from restore.machine import Machine
 from restore.problems import Problem
@@ -35,6 +37,18 @@ from tests.restoring import Restoring, snapshot
 
 SETUP = Path(model_setup.__file__).parent
 JAPANESE = re.compile(r"[ぁ-んァ-ン一-龥]")
+# 表示に出る、そのまま実行できるコマンド。日本語の文の途中にあっても、続きの文は含めない
+SHOWN = re.compile(r'(?:sh (?:"[^"]*"|[!-~]+)|restore\.pyz) model(?: (?:"[^"]*"|[!-~]+))+')
+# 取得する対象の3通り
+TARGETS = ("server", "model", None)
+# 照合が合わないときの、最初の指定と、違っているもの。指定がなければ、どちらが違うこともある
+MISMATCHES = (("server", "server"), ("model", "model"), (None, "server"), (None, "model"))
+LABELS = {"server": "推論サーバー", "model": "会話AIのモデル"}
+# 「影響」に示す、対象ごとの状態
+USABLE = "使える状態のままです"
+DIFFERS = "中身が固定表と一致していません。一致を確かめるまで、起動には使わないでください"
+UNREAD = "まだ読み直し終えていないため、固定表と一致するか分かりません"
+NOT_READY = "まだ使えません。確かめ終えるまで、起動には使われません"
 COMMIT = "7b923e60" + "a" * 32
 REVISION = "f39d3801" + "b" * 32
 FILES = {
@@ -58,6 +72,18 @@ LOCK = parse(
 )  # fmt: skip
 
 
+def shown_commands(text: str) -> list[list[str]]:
+    """表示に出ているコマンドを、シェルと同じ決まりで引数に分ける。返すのは `model` より後ろ。"""
+    found = [shlex.split(line) for line in SHOWN.findall(text)]
+    return [words[words.index("model") + 1 :] for words in found]
+
+
+def without_places(words: list[str]) -> list[str]:
+    """場所の指定（値を1つずつ取る3つ）を除いた、操作と項目。"""
+    places = {words.index(name) for name in ("--persistent", "--temporary", "--volume-id")}
+    return [word for number, word in enumerate(words) if not {number, number - 1} & places]
+
+
 class Distributor:
     """配布元の代わり。届いた要求を控え、切断や差し替えを再現する。"""
 
@@ -70,6 +96,8 @@ class Distributor:
         # 1回の接続で送る量の上限。続きからの要求に応じるか。応答の番号
         self.cut: list[int] = []
         self.ranges = True
+        # 続きを頼まれたときに、答える位置をずらす量
+        self.shift = 0
         self.status: dict[str, int] = {}
         outer = self
 
@@ -130,7 +158,7 @@ class Distributor:
         request.send_response(206 if partial else 200)
         request.send_header("Content-Length", str(len(body)))
         if partial:
-            request.send_header("Content-Range", f"bytes {start}-{len(data) - 1}/{len(data)}")
+            request.send_header("Content-Range", f"bytes {start + self.shift}-{len(data) - 1}/{len(data)}")
         request.end_headers()
         if self.cut and len(body) > 1000:
             request.wfile.write(body[: self.cut.pop(0)])
@@ -171,6 +199,20 @@ class Preparing(Restoring):
         self.assertEqual(code, 1, text)
         self.assert_explained(text, *expected)
         return text
+
+    def damage(self, part: str) -> Path:
+        """1バイトだけを変える。大きさは同じなので、記録と大きさだけの点検では分からない。"""
+        bundle, name = getattr(LOCK, part), next(iter(FILES[part]))
+        path = bundle.folder(self.kit.models) / name
+        data = bytearray(path.read_bytes())
+        data[1000] ^= 1
+        path.write_bytes(data)
+        self.assertIsNone(look(bundle, self.kit.models))
+        return path
+
+    def states(self, text: str) -> dict[str, str]:
+        """「影響」に出た、対象ごとの状態。"""
+        return dict(re.findall(r"(?m)^ +(?:影響 +)?(推論サーバー|会話AIのモデル)は、(.+)。$", text))
 
     def assert_ready(self) -> None:
         for bundle, files in ((LOCK.model, FILES["model"]), (LOCK.server, FILES["server"])):
@@ -242,7 +284,9 @@ class Preparing(Restoring):
         for label, change in changes:
             with self.subTest(label):
                 change(self.distributor)
-                self.refused("fetch", expected=("固定表と一致しません", "何も取得していません", "自動で切り替えません"))
+                text = self.refused("fetch", expected=("固定表と一致しません", "何も取得していません", "自動で切り替えません"))
+                self.assertIn("取得を止めて", text)
+                self.assertEqual(shown_commands(text), [], "配布元が違うのに、やり直しを勧めています")
                 self.assertEqual([p for p, _ in self.distributor.requests if "/resolve/" in p or "/download/" in p], [])
                 self.assert_untouched(self.before)
                 self.distributor.listed[name], self.distributor.commit = dict(original), COMMIT
@@ -375,6 +419,7 @@ class Preparing(Restoring):
                     code, text = self.run_model("fetch", "--only", "model")
                     self.assertEqual((code, count), (130, limit), text)
                     self.assertIn("中断しました", text)
+                    self.assertEqual([*map(without_places, shown_commands(text))], [["fetch", "--only", "model"]])
                     self.assertEqual(look(LOCK.model, self.kit.models).kind, "unfinished")
                     count = -1000
                     self.fetched()
@@ -409,21 +454,32 @@ class Preparing(Restoring):
 
     def test_sizes_that_disagree(self) -> None:
         """第4回T03：配布元が示す大きさが固定表と違えば、受け取らずに止まる"""
-        self.distributor.files["tiny-Q8_0.gguf"] += b"x"
-        self.refused("fetch", "--only", "model", expected=("配布元の示す大きさが 700,001 バイト",))
-        self.assertEqual((self.model / "tiny-Q8_0.gguf").stat().st_size, 0)
+        path = self.model / "tiny-Q8_0.gguf"
+        self.distributor.files[path.name] += b"x"
+        stop = ("送ってくる tiny-Q8_0.gguf が、固定表と一致しません", "取得を止めて")
+        text = self.refused("fetch", "--only", "model", expected=(*stop, "固定表は 700,000 バイト、配布元は 700,001 バイト"))
+        self.assertEqual(shown_commands(text), [], "配布元が違うのに、やり直しを勧めています")
+        self.assertEqual(path.stat().st_size, 0)
+        # 続きを頼んだのに、違う位置から送られてきたものも、継ぎ足さない
+        self.distributor.files[path.name] = FILES["model"][path.name]
+        path.write_bytes(FILES["model"][path.name][:300_000])
+        self.distributor.shift = 1
+        self.refused("fetch", "--only", "model", expected=(*stop, "頼んだ位置からの続きではありません"))
+        self.assertEqual(path.stat().st_size, 300_000)
 
     def test_read_back_is_what_counts(self) -> None:
         """第4回T11：正しく受け取っても、永続領域から読み直した中身が違えば、完成したものとは扱わない"""
-        real = place._drop_cache
+        real = place.drop_cache
 
         def spoil(path: Path) -> None:
             with path.open("r+b") as file:
                 file.write(b"?")
             real(path)
 
-        with mock.patch.object(place, "_drop_cache", spoil):
-            self.refused("fetch", "--only", "server", expected=("永続領域から読み直した", "--repair"))
+        with mock.patch.object(place, "drop_cache", spoil):
+            text = self.refused("fetch", "--only", "server", expected=("永続領域から読み直した", "数分待ってから"))
+        # まだ完成していないので、確かめ直し（--repair）ではなく、同じ対象の取得を続ける
+        self.assertEqual([*map(without_places, shown_commands(text))], [["fetch", "--only", "server"]])
         self.assertFalse((self.server / RECORD).exists())
         self.fetched()
         self.assert_ready()
@@ -459,7 +515,7 @@ class Preparing(Restoring):
                 return file
 
             with self.subTest(code=code), mock.patch.object(Path, "open", broken):
-                self.refused("fetch", "--only", "model", expected=(expected, "{me} fetch".format(me="")))
+                self.refused("fetch", "--only", "model", expected=(expected, " fetch --only model を実行してください"))
 
     # --- 置いた後に変わったもの -------------------------------------------
 
@@ -496,7 +552,7 @@ class Preparing(Restoring):
         path = self.server / "llama-b1.tar.gz"
         path.write_bytes(bytes(path.stat().st_size))
         self.assertIsNone(look(LOCK.server, self.kit.models))
-        self.refused("verify", expected=("読み直した llama-b1.tar.gz が、固定表と一致しません", "fetch --repair"))
+        self.refused("verify", expected=("読み直した llama-b1.tar.gz が、固定表と一致しません", "fetch --only server --repair"))
         self.distributor.requests.clear()
         self.fetched("--repair")
         self.assertEqual(self.distributor.asked("llama-b1.tar.gz"), [None])
@@ -509,6 +565,218 @@ class Preparing(Restoring):
         before = snapshot(self.persistent)
         self.fetched("--repair")
         self.assertEqual(snapshot(self.persistent), before)
+
+    # --- 案内どおりに進めたとき（第4回レビューの修正A） ----------------------
+
+    def follow(self, words: list[str]) -> tuple[int, str]:
+        """案内に出たコマンドを、場所の指定も並び順も、表示されたとおりに実行する。"""
+        shown = io.StringIO()
+        with contextlib.redirect_stdout(shown), contextlib.redirect_stderr(shown):
+            code = cli.main([*words, "--rehearsal"], LOCK, self.distributor.open)
+        return code, shown.getvalue()
+
+    def followed(self, words: list[str]) -> None:
+        code, text = self.follow(words)
+        self.assertEqual(code, 0, text)
+
+    @contextlib.contextmanager
+    def target(self, only: str | None) -> Iterator[tuple[str, ...]]:
+        """何も取得していない状態から始め、終わったら、使えるのが対象だけで、対象の外は0件だと確かめる。"""
+        for folder in (self.server, self.model):
+            shutil.rmtree(folder.parent, ignore_errors=True)
+        self.distributor.requests.clear()
+        with self.subTest(only=only):
+            yield ("--only", only) if only else ()
+            placed = {path.name for path in self.kit.models.iterdir()} - {"ダミー モデル.safetensors"}
+            asked = {path.split("/")[1] for path, _ in self.distributor.requests}
+            wanted, hosts = set(), set()
+            for name, bundle, places in (
+                ("server", LOCK.server, {"api.github.com", "github.com"}),
+                ("model", LOCK.model, {"huggingface.co"}),
+            ):
+                if only in (None, name):
+                    self.assertIsNone(look(bundle, self.kit.models))
+                    wanted.add(bundle.folder(self.kit.models).parent.name)
+                    hosts |= places
+            self.assertEqual(placed, wanted, "対象の外のものが、保存先に置かれています")
+            self.assertEqual(asked, hosts, "対象の外のものを、配布元に求めています")
+
+    def test_following_the_guidance_after_a_mismatch(self) -> None:
+        """第4回修正A：照合が合わないときの案内どおりに進めても、直るのは合わなかった対象だけ（サーバー、モデル、指定なし）"""
+        for only, part in MISMATCHES:
+            with self.target(only) as given, self.subTest(part=part):
+                self.fetched(*given)
+                name = self.damage(part).name
+                text = self.refused("verify", *given, expected=(f"読み直した {name} が、固定表と一致しません",))
+                wait, repair, confirm = shown_commands(text)
+                # 指定がなくても、待った後の照合と修復は、合わなかった対象だけ。最後の照合は、最初の範囲の全部
+                self.assertEqual(without_places(wait), ["verify", "--only", part])
+                self.assertEqual(without_places(repair), ["fetch", "--only", part, "--repair"])
+                self.assertEqual(without_places(confirm), ["verify", *given])
+                # 待っても変わらなければ、同じ案内が出る。次の案内で直り、もう一度照合すると合う
+                code, text = self.follow(wait)
+                self.assertEqual((code, shown_commands(text)), (1, [wait, repair, wait]))
+                self.followed(repair)
+                self.followed(confirm)
+                files = [file for id, group in FILES.items() if only in (None, id) for file in group]
+                self.assertEqual({file: len(self.distributor.asked(file)) for file in files}, dict.fromkeys(files, 1) | {name: 2})
+
+    def test_following_the_guidance_after_a_dropped_connection(self) -> None:
+        """第4回修正A：通信が切れたときの案内どおりに進めると、最初の対象の続きだけを受け取る（サーバー、モデル、指定なし）"""
+        for only in TARGETS:
+            with self.target(only) as given:
+                self.distributor.cut = [48_000, 0, 0, 0]
+                text = self.refused("fetch", *given, expected=("最後まで受け取れませんでした",))
+                [again] = shown_commands(text)
+                # 確かめ直しや、容量の点検を省く指定は、混ざらない
+                self.assertEqual(without_places(again), ["fetch", *given])
+                self.followed(again)
+                first = next(iter(FILES[only or "server"]))
+                self.assertEqual(self.distributor.asked(first), [None, *["bytes=48000-"] * 4])
+
+    def test_following_the_guidance_after_a_space_shortage(self) -> None:
+        """第4回修正A：空きが足りないときの案内どおりに進めても、取得するのは最初の対象だけ（サーバー、モデル、指定なし）"""
+        with mock.patch.object(Machine, "free_bytes", lambda self, path: 10_000):
+            for only in TARGETS:
+                with self.target(only) as given:
+                    for command in ("check", "fetch"):
+                        text = self.refused(command, *given, expected=("空きが足りません", "確かめられたときは"))
+                        [skip] = shown_commands(text)
+                        self.assertEqual(without_places(skip), ["fetch", *given, "--skip-space-check"])
+                    self.assertFalse(self.server.parent.exists() or self.model.parent.exists())
+                    self.followed(skip)
+
+    def test_guidance_for_the_other_cases_keeps_the_target(self) -> None:
+        """第4回修正A：未取得、ファイルがない、接続できない、途中でやめたときの案内も、最初の対象のまま"""
+
+        def unreachable(url: str, headers: dict[str, str]) -> Any:
+            raise urllib.error.URLError("timed out")
+
+        for only in TARGETS:
+            with self.target(only) as given:
+
+                def shown(text: str, *expected: list[str]) -> None:
+                    self.assertEqual([*map(without_places, shown_commands(text))], [*expected])  # noqa: B023
+
+                offline = ["check", *given, "--offline"]
+                shown(self.run_model("check", *given)[1], ["fetch", *given])
+                shown(self.refused("verify", *given, expected=("まだ準備が終わっていません",)), ["fetch", *given])
+                shown(self.refused("check", *given, opener=unreachable, expected=("接続できません",)), offline)
+                for asked in (["check", *given], offline, ["fetch", *given], ["fetch", *given, "--repair"], ["verify", *given]):
+                    with mock.patch.object(cli.Session, "_look", side_effect=KeyboardInterrupt):
+                        code, text = self.run_model(*asked)
+                    self.assertEqual(code, 130, text)
+                    shown(text, asked)
+                self.fetched(*given)
+                next((self.model if only == "model" else self.server).glob("*.g*")).unlink()
+                for command in ("check", "fetch", "verify"):
+                    text = self.refused(command, *given, expected=("いまのファイルと合いません",))
+                    shown(text, ["fetch", *given, "--repair"])
+                # 確かめ直しを頼まれていたときは、続けるときも外さない
+                with mock.patch.object(Machine, "free_bytes", lambda self, path: 10_000):
+                    text = self.refused("fetch", *given, "--repair", expected=("空きが足りません",))
+                shown(text, ["fetch", *given, "--repair", "--skip-space-check"])
+                self.distributor.cut = [20_000, 0, 0, 0]
+                text = self.refused("fetch", *given, "--repair", expected=("最後まで受け取れませんでした",))
+                shown(text, ["fetch", *given, "--repair"])
+                self.followed(*shown_commands(text))
+
+    # --- 照合が合わないときに示す状態（第4回レビューの修正C） ---------------------
+
+    def test_mismatch_is_not_called_usable(self) -> None:
+        """第4回修正C：照合が合わない対象を「使える状態」と言わず、起動を控えるように示す（サーバー、モデル、指定なし）"""
+        for only, part in MISMATCHES:
+            with self.target(only) as given, self.subTest(part=part):
+                self.fetched(*given)
+                path = self.damage(part)
+                text = self.refused("verify", *given, expected=("「起動」は、記録と大きさが合っていれば押せますが、押さないで",))
+                self.assertRegex(text, r"次の操作 +1\. 会話AIの起動を控えてください。")
+                expected = {LABELS[part]: DIFFERS}
+                if only is None:
+                    # 先に読むのは推論サーバー。そこで止まれば、モデルはまだ読んでいない
+                    expected |= {LABELS["model"]: UNREAD} if part == "server" else {LABELS["server"]: USABLE}
+                self.assertEqual(self.states(text), expected)
+                # 反映が遅れていただけなら、待った後の照合で一致し、取得し直さずに進める
+                path.write_bytes(FILES[part][path.name])
+                asked = len(self.distributor.requests)
+                wait, _, confirm = shown_commands(text)
+                for words in (wait, confirm):
+                    code, text = self.follow(words)
+                    self.assertEqual(code, 0, text)
+                    self.assertIn("すべて、固定表と一致しました。", text)
+                self.assertEqual(len(self.distributor.requests), asked)
+
+    def test_verify_changes_nothing(self) -> None:
+        """第4回修正C：照合（verify）は、合っても合わなくても何も書き込まず、配布元にも尋ねない（サーバー、モデル、指定なし）"""
+        for only, part in MISMATCHES:
+            with self.target(only) as given, self.subTest(part=part):
+                self.fetched(*given)
+                for damaged in (False, True):
+                    if damaged:
+                        self.damage(part)
+                    kept = snapshot(self.persistent), snapshot(self.temporary), len(self.distributor.requests)
+                    code, text = self.run_model("verify", *given)
+                    self.assertEqual(code, int(damaged), text)
+                    now = snapshot(self.persistent), snapshot(self.temporary), len(self.distributor.requests)
+                    self.assertEqual(now, kept)
+
+    def test_unfinished_reading_is_not_called_usable(self) -> None:
+        """第4回修正C：照合や修復が途中で止まったときも、読み直し終えていない対象を「使える状態」と言わない"""
+
+        def unreachable(url: str, headers: dict[str, str]) -> Any:
+            raise urllib.error.URLError("timed out")
+
+        for part, label in LABELS.items():
+            with self.target(part) as given:
+                self.fetched(*given)
+                name = self.damage(part).name
+                kept = snapshot(self.persistent)
+
+                def shown(text: str) -> None:
+                    self.assertEqual(self.states(text), {label: UNREAD})  # noqa: B023
+
+                # 案内のとおりに修復へ進んだが、配布元につながらない、配布元が違う、別の準備が動いている
+                repair = ("fetch", *given, "--repair")
+                shown(self.refused(*repair, opener=unreachable, expected=("接続できません",)))
+                listed = self.distributor.listed[name]
+                self.distributor.listed[name] = {**listed, "sha256": "0" * 64}
+                shown(self.refused(*repair, expected=("固定表と一致しません", "取得を止めて")))
+                self.distributor.listed[name] = listed
+                with (self.area.run / "model.lock").open("a+b") as file:
+                    self.assertTrue(try_lock(file))
+                    shown(self.refused(*repair, expected=("別のモデルの準備",)))
+                # 読み直しの途中で、中断した、読み取れなくなった
+                for words in (("verify", *given), repair):
+                    with mock.patch.object(place._Meter, "moved_to", side_effect=KeyboardInterrupt):
+                        code, text = self.run_model(*words)
+                    self.assertEqual(code, 130, text)
+                    shown(text)
+                    with mock.patch.object(place._Meter, "moved_to", side_effect=OSError(errno.EIO, "I/O error")):
+                        shown(self.refused(*words, expected=("読み取れません",)))
+                self.assertEqual(snapshot(self.persistent), kept)
+
+    def test_only_what_was_read_is_called_usable(self) -> None:
+        """第4回修正C：指定なしで途中まで進んだときは、読み直して一致した方だけを「使える状態」と示す"""
+        real = place._Meter.moved_to
+        self.fetched()
+        # モデルは2ファイル。1つ目が一致していても、2つ目を読み終えるまでは「使える」とは言わない
+        for name, data in FILES["model"].items():
+
+            def stop(meter: Any, position: int, moved: int, size: int = len(data)) -> None:
+                if meter._total == size:
+                    raise KeyboardInterrupt
+                real(meter, position, moved)
+
+            for words in (("verify",), ("fetch", "--repair")):
+                with self.subTest(name=name, words=words), mock.patch.object(place._Meter, "moved_to", stop):
+                    code, text = self.run_model(*words)
+                    self.assertEqual(code, 130, text)
+                    self.assertEqual(self.states(text), {LABELS["server"]: USABLE, LABELS["model"]: UNREAD})
+        # 中身を読み直さない操作では、これまでどおり、記録と大きさで答える
+        (self.model / RECORD).unlink()
+        self.distributor.status = {"huggingface.co/api": 429}
+        text = self.refused("fetch", expected=("応答を断りました（429）",))
+        self.assertEqual(self.states(text), {LABELS["server"]: USABLE, LABELS["model"]: NOT_READY})
 
     # --- ほかの処理との関係 ----------------------------------------------
 
@@ -601,15 +869,17 @@ class Distributors(unittest.TestCase):
                 self.assertNotRegex(text, r"/workspace|/opt/ai|runpodctl|graphql|api\.runpod")
 
     def test_every_problem_is_complete(self) -> None:
-        """第4回T03：どの失敗にも、工程、原因、次の操作が日本語で書いてあり、案内の項目は実際に使える"""
+        """第4回T03：どの失敗にも、工程、原因、次の操作が日本語で書いてあり、案内のコマンドは、最初の対象のまま実際に使える"""
         samples = {
             "path": Path("場所"), "folder": Path("場所"), "error": OSError(5, "I/O error"), "details": ["理由"],
             "needed": 10**9, "free": 1, "status": 403,
         }  # fmt: skip
-        shown = io.StringIO()
-        with contextlib.redirect_stdout(shown), contextlib.suppress(SystemExit):
-            cli.main(["--help"])
-        usable, codes = set(re.findall(r"--[a-z][a-z-]*", shown.getvalue())), []
+        places = ("--persistent", "/永続 領域", "--temporary", "/一時 領域", "--volume-id", "abcd", "--entry", "/入 口/restore.sh")
+        sessions = {
+            only: cli.Session(cli._parse([*places, *(("--only", only) if only else ())]), LOCK, source.open_url)
+            for only in TARGETS
+        }
+        codes = []
         for name, function in inspect.getmembers(problems, inspect.isfunction):
             wanted = inspect.signature(function)
             if wanted.return_annotation is not Problem:
@@ -620,12 +890,14 @@ class Distributors(unittest.TestCase):
                 self.assertRegex(problem.cause + problem.stage, JAPANESE)
                 self.assertTrue(problem.next)
                 for line in problem.next:
-                    text = restore_cli.fit(line, "restore.sh model", rehearsal=False)
-                    self.assertNotRegex(text, r"[{}]|。。|、。")
-                    self.assertTrue(text.endswith("。"), text)
-                    self.assertLessEqual(set(re.findall(r"--[a-z][a-z-]*", text)), usable)
-                    for command in re.findall(r"restore\.sh model (\w+)", text):
-                        self.assertIn(command, ("check", "fetch", "verify"))
+                    self.assertNotIn("{me}", line, "取得する対象が抜けます。{fetch} などを使ってください")
+                    for only, session in sessions.items():
+                        text = session._guide(line)
+                        self.assertNotRegex(text, r"[{}]|。。|、。")
+                        self.assertTrue(text.endswith("。"), text)
+                        commands = shown_commands(text)
+                        # 本物の読み取りに渡して、使えない操作や項目がないことと、対象が同じことを確かめる
+                        self.assertEqual([cli._parse(words).only for words in commands], [only] * len(re.findall(r"\{", line)))
         self.assertGreater(len(codes), 15)
         self.assertEqual(len(codes), len(set(codes)))
 

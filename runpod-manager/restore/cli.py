@@ -379,7 +379,8 @@ def _parser() -> Parser:
         prog="restore",
         description="日本語環境と統合管理画面を、永続領域の一式から復元して起動する。",
         epilog="\n".join(f"  {pad(name, 16)}{text}" for name, text in _COMMANDS.items())
-        + "\n\n会話AIのモデルの準備は、別の操作（model）で行う。使い方は、model --help で表示する。",
+        + "\n\n会話AIのモデルの準備（model）と、新しい版を永続領域に加える操作（release）は、別の処理で行う。"
+        "\n使い方は、model --help と release --help で表示する。",
     )
     add = parser.add_argument
     add("command", choices=_COMMANDS, metavar="操作", help="下の一覧から1つ")

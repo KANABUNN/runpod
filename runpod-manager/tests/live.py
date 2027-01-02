@@ -12,6 +12,7 @@ import tempfile
 import time
 import zlib
 from collections.abc import Callable, Iterator, Sequence
+from dataclasses import replace
 from itertools import count
 from pathlib import Path
 from typing import Any
@@ -148,6 +149,14 @@ class Live:
 
     def behave(self, **changes: Any) -> None:
         behave(self.stage, **changes)
+
+    def wait_longer(self, **limits: float) -> None:
+        """時間切れを試すために短くした上限を、延ばす。
+
+        直した後のやり直しまで短い上限のままだと、PCが混んでいて代わりのプログラムの起動が遅いだけで、失敗になる。
+        """
+        backend = self.runtime.backend
+        backend.timings = replace(backend.timings, **limits)
 
     def start(self) -> None:
         self.run("ai/start", service="chat")
