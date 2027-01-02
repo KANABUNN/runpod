@@ -12,11 +12,14 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
+import model_lock
+import model_setup
 import restore
 import runpod_manager
 from restore.kit import RESTORER, File
 from restore.problems import Problem
 from restore.store import sha256
+from runpod_manager.modes import Mode
 
 from .sources import Component, Item, Sources
 
@@ -66,13 +69,19 @@ def _sources_in(folder: Path, kinds: set[str]) -> dict[str, bytes]:
     return found
 
 
+def _lock_files() -> dict[str, bytes]:
+    """実モデルの固定表。取得する側と起動する側の両方に、同じものを入れる。"""
+    return _sources_in(Path(model_lock.__file__).parent, {".py", ".json"})
+
+
 def manager_files() -> dict[str, bytes]:
-    return _sources_in(Path(runpod_manager.__file__).parent, _MANAGER_KINDS)
+    return _sources_in(Path(runpod_manager.__file__).parent, _MANAGER_KINDS) | _lock_files()
 
 
 def restorer_files() -> dict[str, bytes]:
     folder = Path(restore.__file__).parent
     files = {f"restore/{path.name}": path.read_bytes() for path in sorted(folder.glob("*.py"))}
+    files |= _sources_in(Path(model_setup.__file__).parent, {".py"}) | _lock_files()
     return {**files, "__main__.py": files["restore/__main__.py"]}
 
 
@@ -169,12 +178,14 @@ class Bundle:
         }
 
     def manifest(self, release: str, created_at: str) -> bytes:
-        ours = Component("Runpod 統合管理画面（デモ）と復元処理", VERSION, "このプロジェクト", tuple(self._targets))
+        ours = Component("Runpod 統合管理画面と復元処理", VERSION, "このプロジェクト", tuple(self._targets))
         table = {
             "format": restore.FORMAT,
             "release": release,
             "content": self.content,
             "created_at": created_at,
+            # 管理画面を起動するときに選べる種類（--mode）
+            "modes": [mode.value for mode in Mode],
             "targets": {id: self._target(id) for id in self._targets},
             "components": [asdict(component) for component in (ours, *self._sources.components(self._targets))],
             "parts": self._parts,

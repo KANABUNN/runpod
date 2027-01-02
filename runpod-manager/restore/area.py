@@ -8,6 +8,7 @@ Podを停止すると消える場所なので、ここのファイルはいつ�
       lock                    同時に2つ動かないようにするロック
       current.json            最後に正常に起動できた版と、その前の版
       versions/<版>/          版ごとの実行環境。installed.json を最後に置くので、あれば完成している
+        inference/            推論サーバーの展開先。会話AIを初めて起動したときに、管理画面が作る
       jupyter/                JupyterLabの設定と作業状態
       notebooks/              JupyterLabで開く作業フォルダー
       run/                    起動中の処理の番号と合言葉
@@ -27,7 +28,7 @@ from pathlib import Path
 from typing import IO, Any
 
 from . import problems
-from .kit import RELEASE_NAME
+from .kit import DEMO, RELEASE_NAME
 
 MARK = "area.json"
 LOCK = "lock"
@@ -129,6 +130,12 @@ class Version:
     def content(self) -> str:
         return self.record["content"]
 
+    @property
+    def modes(self) -> list[str]:
+        """この版の管理画面で選べる種類。書いていない版（0.3.1まで）には、デモしかない。"""
+        found = self.record.get("modes")
+        return found if isinstance(found, list) else [DEMO]
+
     def damage(self) -> list[str]:
         """完成したときからなくなった、または大きさの変わったファイル。後から増えたものは数えない。"""
         wanted: Listing = self.record["files"]
@@ -185,7 +192,7 @@ class Area:
         except OSError as error:
             raise self.write_problem(problems.AREA, error) from None
         with file:
-            if not _try_lock(file):
+            if not try_lock(file):
                 raise problems.busy(self.root / LOCK)
             # 点検してからロックするまでの間に、ほかの処理が使い始めていないかも確かめる
             self.inspect()
@@ -249,7 +256,7 @@ class Area:
                     pass
 
 
-def _try_lock(file: IO[bytes]) -> bool:
+def try_lock(file: IO[bytes]) -> bool:
     """この処理が終わると、強制終了でもOSが自動で外すロック。"""
     try:
         if os.name == "nt":

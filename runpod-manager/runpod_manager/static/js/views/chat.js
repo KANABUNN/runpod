@@ -6,10 +6,13 @@ import { EvacuationBadge, SaveButton, UsedSettings } from '../components/results
 import { FilePicker, PickedFile, PrivacyNote } from '../components/inputs.js';
 import { isPending, pickFile, submitForm } from '../actions.js';
 import { clearSent, readForm, setValue } from '../forms.js';
+import { followAgain } from '../follow.js';
 import { service, store, update } from '../store.js';
 import { bytes, clock } from '../lib/format.js';
 
 const { br, div, form, h2, img, li, p, span, strong, ul } = tags;
+
+// デモの会話。実モデル用の会話（live-chat.js）も、入力欄と添付の部品はここのものを使う。
 
 // 送り終えたら文章と添付を空にする。詳細設定は、次のメッセージにも使えるように残す
 async function send() {
@@ -20,6 +23,7 @@ async function send() {
   try {
     const result = await submitForm('chat');
     if (!result?.data.job) return;
+    followAgain();
     update((s) => s.ui.chatPreviews.set(result.data.job, previews));
     clearSent('chat', sent);
   } finally {
@@ -39,19 +43,7 @@ function Message({ key, message }) {
       mine ? null : h(DemoResultTag),
       span(null, clock(message.at)),
     ),
-    message.attachments.length
-      ? ul(
-          { class: 'message-files' },
-          message.attachments.map((file, index) =>
-            li(
-              { key: index },
-              previews[index] ? img({ src: previews[index], alt: file.name }) : h(Icon, { name: 'image' }),
-              span({ class: 'file-name', translate: 'no' }, file.name),
-              span({ class: 'file-size' }, bytes(file.size)),
-            ),
-          ),
-        )
-      : null,
+    h(MessageFiles, { files: message.attachments, previews }),
     message.state === 'failed'
       ? p({ class: 'message-failed' }, h(Icon, { name: 'alert', size: 18 }), '返答に失敗しました。もう一度送信してください。')
       : p({ class: 'message-text' }, message.text, message.state === 'writing' ? span({ class: 'cursor', 'aria-hidden': 'true' }) : null),
@@ -59,14 +51,30 @@ function Message({ key, message }) {
   );
 }
 
+/** メッセージに添えた画像。プレビューは、このタブで選んだものだけに出る。 */
+export function MessageFiles({ files, previews }) {
+  if (!files.length) return null;
+  return ul(
+    { class: 'message-files' },
+    files.map((file, index) =>
+      li(
+        { key: index },
+        previews[index] ? img({ src: previews[index], alt: file.name }) : h(Icon, { name: 'image' }),
+        span({ class: 'file-name', translate: 'no' }, file.name),
+        span({ class: 'file-size' }, bytes(file.size)),
+      ),
+    ),
+  );
+}
+
 // 日本語変換の確定で送信しないようにする
-function sendByKey(event) {
+export function sendByKey(event) {
   if (event.key !== 'Enter' || !(event.ctrlKey || event.metaKey) || event.isComposing) return;
   event.preventDefault();
   event.target.form.requestSubmit();
 }
 
-function Attached({ images }) {
+export function Attached({ images }) {
   return div(
     { class: 'attachments' },
     images.map((image, index) =>
@@ -91,9 +99,12 @@ function attach(files, images, limit) {
     s.ui.leftOut = names.length ? { images: next, added: added.length, names } : null;
   });
   setValue('chat', 'images', next);
-  // 上にプレビューが増えると、押したボタンの辺りは下へずれる。描画が終わってから、見える所まで動かす
-  setTimeout(() => document.querySelector('.left-out')?.scrollIntoView({ block: 'nearest' }));
+  showLeftOut();
 }
+
+// 上にプレビューが増えると、押したボタンの辺りは下へずれる。描画が終わってから、見える所まで動かす
+export const showLeftOut = () =>
+  setTimeout(() => document.querySelector('.left-out')?.scrollIntoView({ block: 'nearest' }));
 
 const NAMES_SHOWN = 3;
 
@@ -117,7 +128,7 @@ function LeftOut({ spec, images }) {
   );
 }
 
-function AttachButton({ item, detail }) {
+export function AttachButton({ item, detail, onpick }) {
   const { spec, raw: images } = item;
   const full = images.length >= spec.many;
   return div(
@@ -132,7 +143,7 @@ function AttachButton({ item, detail }) {
       disabled: full,
       name: detail ? 'chat-images-name' : null,
       description: detail ? 'chat-images-summary' : null,
-      onpick: (files) => attach(files, images, spec.many),
+      onpick: (files) => onpick(files, images, spec.many),
     }),
     detail ? h(More, { spec }) : null,
   );
@@ -186,7 +197,7 @@ export function ChatPanel() {
         h(LeftOut, { spec: images.spec, images: images.raw }),
         div(
           { class: 'composer-actions' },
-          h(AttachButton, { item: images, detail }),
+          h(AttachButton, { item: images, detail, onpick: attach }),
           h(
             Button,
             {
@@ -209,19 +220,4 @@ export function ChatPanel() {
     ),
     detail ? div({ class: 'card chat-detail' }, h(DetailFields, { read })) : null,
   );
-}
-
-// 新しい返答に合わせて下へ送る。読み返しているときは動かさない
-let lastHeight = 0;
-
-export function followMessages() {
-  const box = document.getElementById('messages');
-  if (!box) {
-    lastHeight = 0;
-    return;
-  }
-  if (box.scrollHeight === lastHeight) return;
-  const reading = lastHeight - box.scrollTop - box.clientHeight > 80;
-  if (!lastHeight || !reading) box.scrollTop = box.scrollHeight;
-  lastHeight = box.scrollHeight;
 }

@@ -1,7 +1,7 @@
 import { h, tags } from '../lib/vdom.js';
 import { Icon } from './icons.js';
 import { recover, isPending } from '../actions.js';
-import { store } from '../store.js';
+import { live, store } from '../store.js';
 import { clock } from '../lib/format.js';
 
 const { a, button, code, details, div, h2, h3, label, li, ol, p, pre, section, span, summary } = tags;
@@ -9,6 +9,7 @@ const { a, button, code, details, div, h2, h3, label, li, ol, p, pre, section, s
 // --- 状態の見せ方 -----------------------------------------------------
 
 const AI_LOOK = {
+  not_connected: ['off', 'skip'],
   not_installed: ['off', 'skip'],
   stopped: ['off', 'end'],
   starting: ['progress', null],
@@ -45,7 +46,11 @@ export function PodBadge({ pod, online, large }) {
   return h(Badge, { tone, icon, large }, online ? pod.label : '状態不明');
 }
 
-export const DemoTag = () => span({ class: 'demo-tag' }, 'デモ');
+// 確認画面の見出しに付ける印。実モデル用では、試験用の推論サーバーのときだけ付ける
+export const ModeTag = () => {
+  const text = live ? (store.server.rehearsal ? '模擬試験' : null) : 'デモ';
+  return text ? span({ class: 'demo-tag' }, text) : null;
+};
 export const DemoResultTag = () => span({ class: 'demo-tag' }, 'デモ結果');
 
 // --- 操作 -------------------------------------------------------------

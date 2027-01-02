@@ -144,7 +144,12 @@ class Contents(unittest.TestCase):
         files = manager_files()
         self.assertIn("runpod_manager/web/server.py", files)
         self.assertIn("runpod_manager/static/index.html", files)
-        self.assertTrue(all(name.startswith("runpod_manager/") for name in files))
+        self.assertEqual({name.partition("/")[0] for name in files}, {"runpod_manager", "model_lock"})
+        # 取得する側と起動する側に、同じ固定表が入る。模擬試験と準備の部品は、どちらにも入らない
+        restorer = restorer_files()
+        self.assertEqual({name.partition("/")[0] for name in restorer}, {"restore", "model_setup", "model_lock", "__main__.py"})
+        for name in ("model_lock/__init__.py", "model_lock/gemma.json"):
+            self.assertEqual(files[name], restorer[name])
         self.assertFalse([n for n in files if "__pycache__" in n or "/." in n or "settings" in n and "views" not in n])
         with tempfile.TemporaryDirectory(prefix="runpod-manager-unit-") as folder:
             package = Path(folder) / "package"

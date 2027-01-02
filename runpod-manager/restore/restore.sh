@@ -5,7 +5,7 @@
 #
 # 本体（restore.pyz）には Python 3.12 以上が必要なため、次の順に探す。
 #   1. コンテナーに入っているPython
-#   2. 一時領域に復元済みのPython（版を作り直すことがある start と check では使わない）
+#   2. 一時領域に復元済みのPython（版を作り直すことがある start と check、長くかかる model では使わない）
 #   3. 復元用の一式に入っているPython。作業用の場所（mktemp が作る、ふつうは /tmp の中）に展開し、終わったら消す
 # 3 は、点検だけの check でも同じ。書き込むのは作業用の場所だけで、永続領域と一時領域には書き込まない。
 # 実行権限を付けられない場所でも動くよう、sh に渡して使う。
@@ -74,7 +74,7 @@ find_python() {
     # 操作は、項目の後ろに書かれることもある
     for word in "$@"; do
         case $word in
-            start | check) return ;;
+            start | check | model) return ;;
         esac
     done
     for found in "$(option --temporary "$@")"/versions/*/installed.json; do

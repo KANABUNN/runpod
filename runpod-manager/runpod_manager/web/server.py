@@ -1,7 +1,8 @@
 """手元のPC（127.0.0.1）だけに開くWebサーバー。
 
 外部へ通信する処理は持たない。ブラウザー側にも、ほかの接続先への通信を禁じる
-ヘッダー（Content-Security-Policy）を付ける。
+ヘッダー（Content-Security-Policy）を付ける。実モデル用でも、ブラウザーが通信する相手はこの
+サーバーだけで、推論サーバーとのやり取りはサーバーの側が行う。
 """
 
 import hmac
@@ -18,17 +19,31 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, quote, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 from ..backend.base import FileContent
+from ..core.limits import IMAGES
 from ..core.manager import CommandError
-from .api import Api
+from ..modes import APP_IDS
+from .base import BaseApi
 
 HOST = "127.0.0.1"
-APP_ID = "runpod-manager-demo"
 MAX_BODY_BYTES = 64 * 1024
 MAX_DISCARD_BYTES = 1024 * 1024
 STOP_HEADER = "X-Stop-Token"
+
+# 添付画像だけは、JSONに包まず、そのまま受け取る。大きさの上限は、この経路にだけ別に設ける
+ATTACH_PATH = "/api/chat/attachments"
+ATTACH_TYPE = "application/octet-stream"
+# 上限を超えた画像でも、断った理由が届くよう、ここまでは読み捨てる
+MAX_DISCARD_IMAGE = 4 * IMAGES.file_bytes
+ATTACH_HEADERS = {
+    "X-Instance": "instance",
+    "X-Session": "session",
+    "X-Request-Id": "request_id",
+    "X-Position": "position",
+    "X-File-Name": "name",
+}
 
 STATIC_DIR = Path(__file__).resolve().parents[1] / "static"
 
@@ -71,8 +86,10 @@ class LocalServer(ThreadingHTTPServer):
     allow_reuse_address = os.name != "nt"
     allow_reuse_port = False
 
-    def __init__(self, port: int, api: Api, stop_token: str) -> None:
+    def __init__(self, port: int, api: BaseApi, stop_token: str) -> None:
         self.api = api
+        # どのモードの画面かを、起動する側と試験が見分けるための名前
+        self.app_id = APP_IDS[api.runtime.mode]
         self.stop_token = stop_token
         self.static_index = build_static_index()
         super().__init__((HOST, port), Handler)
@@ -98,7 +115,7 @@ class LocalServer(ThreadingHTTPServer):
 class Ticker(threading.Thread):
     """画面を開いていなくても、アイドル停止などの判定を続ける。"""
 
-    def __init__(self, api: Api, interval: float = 1.0) -> None:
+    def __init__(self, api: BaseApi, interval: float = 1.0) -> None:
         super().__init__(name="ticker", daemon=True)
         self._api = api
         self._interval = interval
@@ -128,9 +145,10 @@ class HttpError(Exception):
 class Handler(BaseHTTPRequestHandler):
     server: LocalServer
     protocol_version = "HTTP/1.1"
-    server_version = APP_ID
-    sys_version = ""
     timeout = 75
+
+    def version_string(self) -> str:
+        return self.server.app_id
 
     # --- 入口 ---------------------------------------------------------
 
@@ -152,14 +170,14 @@ class Handler(BaseHTTPRequestHandler):
         except CommandError as exc:
             self._send_error(HTTPStatus(exc.status), exc.code, exc.message, exc.field)
 
-    def _discard_body(self) -> None:
+    def _discard_body(self, most: int = MAX_DISCARD_BYTES) -> None:
         """断るときに、届いた内容を読み捨てる。
 
         残したまま接続を閉じると、断った理由が相手に届かないことがある。
         """
-        if self._unread > MAX_DISCARD_BYTES:
+        if self._unread > most:
             self.close_connection = True
-        left = min(self._unread, MAX_DISCARD_BYTES)
+        left = min(self._unread, most)
         while left > 0 and (chunk := self.rfile.read(min(left, 65536))):
             left -= len(chunk)
         self._unread = 0
@@ -196,7 +214,7 @@ class Handler(BaseHTTPRequestHandler):
         api = self.server.api
         match url.path:
             case "/api/ping":
-                self._send_json({"app": APP_ID})
+                self._send_json({"app": self.server.app_id})
             case "/api/meta":
                 self._send_json(api.meta())
             case "/api/state":
@@ -225,7 +243,7 @@ class Handler(BaseHTTPRequestHandler):
             raise HttpError(HTTPStatus.NOT_FOUND, "NOT_FOUND", "ページが見つかりません。")
         data = file.read_bytes()
         if file.suffix == ".html":
-            data = self.server.api.appearance.paint(data)
+            data = self.server.api.page(data)
         self._send(HTTPStatus.OK, STATIC_TYPES[file.suffix], data)
 
     def _send_file(self, content: FileContent, query: str) -> None:
@@ -258,14 +276,41 @@ class Handler(BaseHTTPRequestHandler):
 
     def _post(self) -> None:
         self._check_same_origin()
-        payload = self._read_json()
         path = urlsplit(self.path).path
+        if path == ATTACH_PATH:
+            self._receive_image()
+            return
+        payload = self._read_json()
         if path == "/api/server/stop":
             self._stop_server()
             return
         if not path.startswith("/api/"):
             raise HttpError(HTTPStatus.NOT_FOUND, "NOT_FOUND", "対応していない操作です。")
         self._send_json(self.server.api.command(path.removeprefix("/api/"), payload))
+
+    def _receive_image(self) -> None:
+        """添付画像を1枚受け取る。読むのは、宣言された長さが上限に収まると確かめた後だけ。"""
+        if self.headers.get_content_type() != ATTACH_TYPE:
+            raise HttpError(
+                HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "BAD_REQUEST", "画像の送り方が正しくありません。"
+            )
+        about: dict[str, Any] = {
+            key: unquote(value)
+            for header, key in ATTACH_HEADERS.items()
+            if (value := self.headers.get(header)) is not None
+        }
+        position = about.get("position", "")
+        about["position"] = int(position) if re.fullmatch(r"[0-9]", position) else None
+        try:
+            self._send_json(self.server.api.attach(about, self._unread, self._read_body))
+        except CommandError:
+            self._discard_body(MAX_DISCARD_IMAGE)
+            raise
+
+    def _read_body(self, size: int) -> bytes:
+        data = self.rfile.read(size)
+        self._unread -= len(data)
+        return data
 
     def _read_json(self) -> Any:
         if self._unread > MAX_BODY_BYTES:

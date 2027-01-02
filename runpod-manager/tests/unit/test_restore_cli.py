@@ -33,7 +33,7 @@ class Guidance(unittest.TestCase):
         """復元04・復元05：どの失敗にも、工程、原因、次の操作が日本語で書いてある"""
         samples = {
             "path": Path("場所"), "area": Path("一時"), "source": Path("元"), "error": OSError(5, "I/O error"),
-            "labels": ["管理画面"], "available": ["0001-1"], "unfinished": ["0002-2"], "details": ["理由"],
+            "labels": ["管理画面"], "names": ["会話・画像認識"], "available": ["0001-1"], "unfinished": ["0002-2"], "details": ["理由"],
         }  # fmt: skip
         made = []
         base = ["start", "--persistent", "場所", "--temporary", "一時", "--volume-id", "ab12"]
@@ -109,7 +109,13 @@ class Options(unittest.TestCase):
             self.refused("status", *area, "--manager-port", port)
         for value in ("", "a", "a b", "x" * 65, "$(id)"):
             self.refused("start", *area, "--persistent", "x", "--volume-id", value)
-        self.refused("start", *area, "--persistent", "x", "--volume-id", "abcd", "--simulate-free-mib", "1")
+        kit = ("--persistent", "x", "--volume-id", "abcd")
+        self.refused("start", *area, *kit, "--simulate-free-mib", "1")
+        # 管理画面の種類は、決めた2つだけ。起動するときにだけ選べる
+        self.refused("start", *area, *kit, "--mode", "real")
+        self.refused("stop", *area, "--mode", "gemma")
+        self.refused("start", *area, *kit, "--mode", "gemma", "--simulate-chat", "x")
+        self.refused("start", *area, *kit, "--rehearsal", "--simulate-chat", "x")
 
     def test_mistakes_are_explained_in_japanese(self) -> None:
         """打ち間違いの説明と、使い方の表示に、英語の決まり文句を混ぜない"""
@@ -296,6 +302,8 @@ class Isolation(unittest.TestCase):
             with self.subTest(file=path.name):
                 found = self.imports(path)
                 outside = {n for n in found if n.split(".")[0] not in sys.stdlib_module_names} - {"restore.cli"}
+                # モデルの準備は、頼まれたときにだけ、別の処理として動かす
+                outside -= {"model_setup.cli"} if path.name == "__main__.py" else set()
                 # 復元したPythonの中でだけ使う、JupyterLabの部品
                 self.assertLessEqual(outside, {"jupyterlab_server.translation_utils"} if path.name == "japanese.py" else set())
                 self.assertFalse(found & {"urllib.request", "ftplib", "smtplib", "ssl", "xmlrpc.client", "webbrowser"})

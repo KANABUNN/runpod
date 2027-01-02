@@ -265,6 +265,13 @@
   color: var(--taxi-ink-2);
 }
 
+/* 金額の代わりに出す「未取得」 */
+.billing-word {
+  font-size: 2rem;
+  font-weight: 700;
+  line-height: 1.5;
+}
+
 .billing-text {
   font-size: 0.9375rem;
 }
@@ -449,6 +456,13 @@
   color: var(--warn);
   font-size: 0.9375rem;
   font-weight: 700;
+}
+
+.numbered {
+  display: grid;
+  gap: 6px;
+  padding-left: 1.5em;
+  list-style: decimal;
 }
 
 .home-bottom .button-row {
@@ -832,6 +846,50 @@
   margin-top: 4px;
 }
 
+/* 取り消し、中断、長さの上限など、返答の終わり方の説明 */
+.message-note {
+  display: flex;
+  gap: 6px;
+  color: var(--ink-2);
+  font-size: 0.9375rem;
+}
+
+.message-note .icon {
+  margin-top: 3px;
+  color: var(--ink-3);
+}
+
+.message-end {
+  display: grid;
+  gap: 4px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+  color: var(--ink-2);
+  font-size: 0.9375rem;
+}
+
+.message-waiting,
+.message-again {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  margin-top: 4px;
+}
+
+.message-waiting > span,
+.reply-bar > span,
+.sending > span {
+  display: flex;
+  gap: 8px;
+}
+
+.message-waiting .icon,
+.reply-bar > span > .icon,
+.sending > span > .icon {
+  margin-top: 3px;
+}
+
 .message-files {
   display: flex;
   flex-wrap: wrap;
@@ -875,6 +933,78 @@
 
 .chat-history .button {
   margin-left: auto;
+}
+
+/* 実モデル用の会話の見出し */
+.chat-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 20px;
+}
+
+.chat-head .button {
+  margin-left: auto;
+}
+
+.chat-use {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--ink-2);
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.chat-use .meter {
+  width: 96px;
+}
+
+.chat-images {
+  color: var(--ink-2);
+  font-size: 0.875rem;
+}
+
+/* 会話と、返答の途中に出る帯を、合わせて1つの高さに収める。帯が消えても、下の入力欄が動かない */
+.talk {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  gap: 10px;
+  max-height: clamp(300px, calc(100dvh - 480px), 660px);
+}
+
+.talk .messages {
+  max-height: none;
+}
+
+/* 返答の途中で、いつでも中断できるようにする帯 */
+.reply-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 10px 14px;
+  border-radius: var(--radius-small);
+  background: var(--busy-soft);
+  color: var(--busy);
+}
+
+.reply-bar > span {
+  flex: 1 1 16em;
+}
+
+.sending {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  color: var(--ink-2);
+}
+
+.transfer-note {
+  display: grid;
+  gap: 4px;
 }
 
 .composer {
@@ -1297,6 +1427,10 @@
 
   .messages {
     max-height: 46dvh;
+  }
+
+  .talk {
+    max-height: 58dvh;
   }
 
   .message {

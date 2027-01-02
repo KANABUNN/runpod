@@ -4,7 +4,7 @@ import { ApiError, accept, download, post, refresh } from './api.js';
 import { goToField, paramsOf, readForm, serviceOf } from './forms.js';
 import { openPreview } from './previews.js';
 import { choosePlace, discardEmpty, writeTo } from './saving.js';
-import { service, store, update } from './store.js';
+import { live, service, store, update } from './store.js';
 
 const TOAST_SECONDS = { success: 6, info: 6, error: 12 };
 let toastId = 0;
@@ -88,8 +88,9 @@ export async function confirmSwitch(target, current, wait) {
   if (result) closeDialog();
 }
 
-export async function confirmEnd(id) {
-  if (await run('ai/end', { service: id })) closeDialog();
+// `interrupt` は、起動や返答の途中でも終えてよいと確かめた印（実モデル用だけ）
+export async function confirmEnd(id, interrupt = false) {
+  if (await run('ai/end', interrupt ? { service: id, interrupt } : { service: id })) closeDialog();
 }
 
 export const cancelReservation = () => run('reservation/cancel');
@@ -151,9 +152,10 @@ export async function submitForm(formId) {
 
 const describe = (file) => ({ name: file.name, size: file.size });
 
-// 選んだファイルは、名前とサイズだけを使う。中身はこのタブの中のプレビューにしか使わない
+// 選んだファイルは、名前とサイズだけを使う。中身はこのタブの中のプレビューにしか使わない。
+// 実モデル用の会話でだけ、「送信」を押したときに中身を送れるよう、選んだファイルへの参照を持っておく
 export function pickFile(file) {
-  return file ? { ...describe(file), url: openPreview(file) } : null;
+  return file ? { ...describe(file), url: openPreview(file), ...(live ? { file } : {}) } : null;
 }
 
 export async function registerFiles(files) {
@@ -303,8 +305,10 @@ function bundleName() {
 
 let lastActivity = 0;
 
-// 文字入力やクリックがあったことを、間隔を空けて知らせる。試験ツールの操作は数えない
+// 文字入力やクリックがあったことを、間隔を空けて知らせる。試験ツールの操作は数えない。
+// 実モデル用には自動停止がないので、知らせない
 export function noteActivity(event) {
+  if (live) return;
   if (event.target instanceof Element && event.target.closest('[data-no-activity]')) return;
   if (!store.server?.settings.idle_enabled || !store.online) return;
   const now = Date.now();

@@ -16,9 +16,10 @@ export function openPreview(file) {
 }
 
 // 全用途の下書き、会話に残した画像、送っている途中の画像
-function inUse({ forms, chatPreviews, sending }) {
+function inUse({ forms, chatPreviews, sending, sent, attempt }) {
   const drafts = Object.values(forms).flatMap((form) => Object.values(form.values).flat());
-  return new Set([...drafts.map((value) => value?.url), ...[...chatPreviews.values(), ...sending].flat()]);
+  const images = [...drafts, ...[...sent.values()].flat(), ...(attempt?.images ?? [])];
+  return new Set([...images.map((value) => value?.url), ...[...chatPreviews.values(), ...sending].flat()]);
 }
 
 /** 使い終えたプレビューを解放する。描画のたびに呼ぶ。 */
@@ -27,7 +28,9 @@ export function releasePreviews() {
   // 状態を確認できない間は、会話から消えたとは決めつけない
   if (isKnown()) {
     const jobs = new Set(server.workspace.messages.map((message) => message.job));
-    for (const job of ui.chatPreviews.keys()) if (!jobs.has(job)) ui.chatPreviews.delete(job);
+    for (const kept of [ui.chatPreviews, ui.sent]) {
+      for (const job of kept.keys()) if (!jobs.has(job)) kept.delete(job);
+    }
   }
   const used = inUse(ui);
   for (const url of made) {

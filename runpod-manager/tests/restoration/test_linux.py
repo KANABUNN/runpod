@@ -18,16 +18,20 @@ import unittest
 from pathlib import Path
 from urllib.parse import quote
 
+from rehearsal import chat
 from restore import processes
 from restore.area import Area, remove
 from restore.japanese import GUIDE
 from restore.kit import Kit
+from restore.machine import Machine
+from restore.runtime import INFERENCE
 from restore.services import ask
 from tests.e2e.cdp import Chrome
 from tests.restoration.lab_screen import LabScreen
 from tests.restoration.linux import on_linux
 from tests.restoration.support import (
-    DOWNLOADS, MENUS, NOTE_CODE, NOTE_OUTPUT, TEXT, Result, fact, folder_size, killed_at, newest_record, run, shot,
+    DOWNLOADS, MENUS, NOTE_CODE, NOTE_OUTPUT, TEXT, ChatManager, Result, fact, folder_size, killed_at, newest_record, run,
+    shot,
 )  # fmt: skip
 from tests.restoring import MIB, free_port, snapshot
 
@@ -364,6 +368,91 @@ class Interrupted(InNamespace):
         status = self.call("status")
         self.assertEqual(status.text.count("停止中"), 2, status.text)
         self.assert_explained(self.call("switch", self.release), "すぐに使える版")
+
+
+class ChatMode(InNamespace):
+    """実モデル用の画面。1から順に、続きとして行う。推論サーバーとモデルは、模擬試験用の代わり。"""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        cls.chat_port = free_port()
+        cls.simulated = chat.build(cls.root / "模擬 推論", port=cls.chat_port, models=cls.kit.models)
+        cls.before = snapshot(cls.workspace)
+        # 会話AIを起動するときも、永続領域には書き込まない。書けない接続のまま、最後まで試す
+        remount(cls.workspace, "ro")
+
+    def start_screen(self) -> ChatManager:
+        done = self.call("start", "--mode", "gemma", "--rehearsal", simulate_chat=str(self.simulated))
+        self.assertEqual(done.code, 0, done.text)
+        self.assertIn("実モデル用・模擬試験。AIは起動していません（会話・画像認識：停止中）", done.text)
+        self.assertTrue(Machine().port_is_free(self.chat_port))
+        return ChatManager(self.ports()["manager"])
+
+    def inference(self) -> list[int]:
+        """一時領域の展開先から動いている、推論サーバーの処理。"""
+        place = str(self.area.versions_folder / self.release / INFERENCE)
+        found = []
+        for folder in Path("/proc").glob("[0-9]*"):
+            try:
+                words = (folder / "cmdline").read_bytes().split(b"\0")
+            except OSError:
+                continue
+            if any(word.decode(errors="replace").startswith(place) for word in words[:3]):
+                found.append(int(folder.name))
+        return found
+
+    def running(self) -> dict[str, object]:
+        return {path.stem: json.loads(path.read_text(encoding="utf-8"))["pid"] for path in self.area.run.glob("*.json")}
+
+    def test_1_talk_and_end(self) -> None:
+        """第4回T11：復元したものだけで会話AIが動き、返答する。AIを終了すると推論サーバーとポートだけがなくなり、JupyterLabは続く"""
+        manager = self.start_screen()
+        self.assertEqual(self.inference(), [])
+        before = self.running()
+        manager.start()
+        self.assertEqual(len(self.inference()), 1)
+        self.assertFalse(Machine().port_is_free(self.chat_port))
+        keys = list((self.area.versions_folder / self.release / INFERENCE).glob("run-*/key"))
+        self.assertEqual(keys, [], "一時鍵のファイルが残っています")
+        self.assertIn("日本語で返事をしてください", manager.say("日本語で返事をしてください"))
+        manager.end()
+        self.assertEqual(self.inference(), [])
+        self.assertTrue(Machine().port_is_free(self.chat_port))
+        self.assertEqual(self.running(), before)
+        self.assertEqual(self.ask_lab("GET", "/api/kernels"), [])
+
+    def test_2_stop_everything(self) -> None:
+        """第4回T11：会話AIを動かしたまま restore.sh stop を実行しても、推論サーバー、ポート、合言葉のどれも残らない"""
+        ports = [*self.ports().values(), self.chat_port]
+        ChatManager(self.ports()["manager"]).start()
+        self.assertEqual(len(self.inference()), 1)
+        done = self.call("stop")
+        self.assertEqual(done.code, 0, done.text)
+        self.assertLess(done.seconds, 30, "終了の依頼ではなく、時間切れで終わらせています")
+        fact(f"{LABEL}／会話AI（模擬）を動かしたままの全サービスの終了", f"{done.seconds:.1f}秒")
+        self.assertEqual((self.inference(), processes.running_in(self.root)), ([], []))
+        self.assertEqual(list(self.area.run.iterdir()), [])
+        for port in ports:
+            self.assertTrue(Machine().port_is_free(port), port)
+
+    def test_3_killed_manager(self) -> None:
+        """第4回T11：管理画面だけが強制終了されても、restore.sh stop で、残った推論サーバーを終わらせられる"""
+        self.start_screen().start()
+        os.kill(self.running()["manager"], signal.SIGKILL)
+        time.sleep(0.5)
+        self.assertEqual(len(self.inference()), 1, "試験の前提（推論サーバーだけが残る）になっていません")
+        done = self.call("stop")
+        self.assertEqual(done.code, 0, done.text)
+        self.assertEqual((self.inference(), processes.running_in(self.root)), ([], []))
+        self.assertTrue(Machine().port_is_free(self.chat_port))
+
+    def test_4_back_to_the_demo(self) -> None:
+        """第4回T11：何も付けずに起動するとデモに戻る。永続領域は、最初から最後まで変わらない"""
+        done = self.call("start")
+        self.assertEqual(done.code, 0, done.text)
+        self.assertIn("デモ・実機未接続。AIは起動していません", done.text)
+        self.assertEqual(snapshot(self.workspace), self.before)
 
 
 class Screens(unittest.TestCase):

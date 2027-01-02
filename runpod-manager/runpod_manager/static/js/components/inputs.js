@@ -28,7 +28,7 @@ export function Choices({ name, title, options, value, onchange }) {
   );
 }
 
-// ファイル選択。選んだ内容はこのPCの外にも、管理画面サーバーにも送らない
+// ファイル選択。選んだだけでは、どこにも送らない。デモでは、送信しても中身は送らない
 export function FilePicker({ id, title, accept, multiple, disabled, onpick, name, description }) {
   return label(
     { class: `file-picker${disabled ? ' file-picker-off' : ''}` },
@@ -70,3 +70,15 @@ export function PickedFile({ file, onremove }) {
 
 export const PrivacyNote = () =>
   p({ class: 'privacy' }, h(Icon, { name: 'lock', size: 16 }), span(null, PRIVACY));
+
+const TRANSFER =
+  '送信すると画像がPodに転送されます。選んだだけでは送りません。' +
+  '会話と画像はPodのメモリーの中だけで扱い、ファイルには保存しません。「新しい会話」を始めると消えます。';
+
+/** 実モデル用の会話で、画像を送ることと、実際の上限を伝える。 */
+export const TransferNote = ({ limits }) =>
+  div(
+    { class: 'transfer-note' },
+    p({ class: 'privacy' }, h(Icon, { name: 'lock', size: 16 }), span(null, TRANSFER)),
+    p({ class: 'privacy' }, h(Icon, { name: 'image', size: 16 }), span(null, `使える画像：${limits}`)),
+  );

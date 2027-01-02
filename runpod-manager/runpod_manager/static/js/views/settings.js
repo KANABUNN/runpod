@@ -72,6 +72,21 @@ function NumberField({ name, title, hint, unit, min, max, step = 1, disabled }) 
   );
 }
 
+// 選ぶとすぐに反映する。デモの「設定を保存」とは別に扱い、停止の判定でも操作に数えない
+export const AppearanceCard = () =>
+  div(
+    { 'data-no-activity': '' },
+    h(
+      Card,
+      { id: 'appearance-title', icon: 'light', title: '外観' },
+      p(
+        { class: 'card-text' },
+        '画面全体の配色を選びます。選ぶとすぐに切り替わり、次に起動したときも同じ配色で開きます。',
+      ),
+      h(ThemeChoices, { name: 'theme', title: 'appearance-title', notes: true }),
+    ),
+  );
+
 export function SettingsView() {
   const values = draft();
   const { settings } = store.server;
@@ -80,19 +95,7 @@ export function SettingsView() {
   return div(
     { class: 'view view-narrow' },
     h1({ tabindex: '-1' }, '設定'),
-    // 選ぶとすぐに反映する。下の「設定を保存」とは別に扱い、停止の判定でも操作に数えない
-    div(
-      { 'data-no-activity': '' },
-      h(
-        Card,
-        { id: 'appearance-title', icon: 'light', title: '外観' },
-        p(
-          { class: 'card-text' },
-          '画面全体の配色を選びます。選ぶとすぐに切り替わり、次に起動したときも同じ配色で開きます。',
-        ),
-        h(ThemeChoices, { name: 'theme', title: 'appearance-title', notes: true }),
-      ),
-    ),
+    h(AppearanceCard),
     form(
       {
         novalidate: true,

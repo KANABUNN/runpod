@@ -9,10 +9,10 @@ import {
   recover,
   run,
 } from '../actions.js';
-import { isKnown, service, store, update } from '../store.js';
+import { isKnown, live, service, store, update } from '../store.js';
 import { currentTheme } from '../theme.js';
 import { ThemeChoices } from './theme-choices.js';
-import { clock, countdown } from '../lib/format.js';
+import { NOT_READ, clock, countdown } from '../lib/format.js';
 
 const { a, div, header, li, nav, p, section, span, strong, ul } = tags;
 
@@ -29,8 +29,26 @@ export const toggleTools = () =>
     s.ui.tools.open = !s.ui.tools.open;
   });
 
-// 全画面の一番上に固定し、どの画面でもデモだと分かるようにする
-export function DemoStrip() {
+// 全画面の一番上に固定し、どの画面でも、デモなのか実モデル用なのかが分かるようにする
+export const Strip = () => h(live ? LiveStrip : DemoStrip);
+
+// 試験用の推論サーバーにつないでいるときは、返答が本物ではないことを先に伝える
+function LiveStrip() {
+  const { rehearsal } = store.server;
+  return header(
+    { class: `strip${rehearsal ? '' : ' strip-live'}` },
+    strong(null, rehearsal ? '実モデル用・模擬試験' : '実モデル用'),
+    span(
+      { class: 'strip-text' },
+      rehearsal
+        ? '試験用の推論サーバーにつないでいます。返答は決まった文で、AIは動いていません。'
+        : store.meta.stop_notice,
+    ),
+    div({ class: 'strip-actions' }, h(ThemeMenu)),
+  );
+}
+
+function DemoStrip() {
   const { open } = store.ui.tools;
   return header(
     { class: 'strip' },
@@ -124,7 +142,13 @@ export function StatusBar() {
   const shown = moving ?? current;
   return div(
     { class: 'status', role: 'group', 'aria-label': '現在の状態' },
-    div({ class: 'status-item status-pod' }, span({ class: 'status-term' }, 'Pod'), h(PodBadge, { pod: server.pod, online })),
+    div(
+      { class: 'status-item status-pod' },
+      span({ class: 'status-term' }, 'Pod'),
+      server.rehearsal
+        ? h(Badge, { tone: 'off', icon: 'flask' }, '模擬試験')
+        : h(PodBadge, { pod: server.pod, online }),
+    ),
     div(
       { class: 'status-item status-ai' },
       span({ class: 'status-term' }, 'AI'),
@@ -139,7 +163,7 @@ export function StatusBar() {
           ? span({ class: 'status-name' }, server.pod.state === 'stopped' ? 'なし' : '起動していません')
           : h(Badge, { tone: 'unknown', icon: 'question' }, '不明'),
     ),
-    h(MiniMeter),
+    h(live ? LiveMeter : MiniMeter),
     div(
       { class: 'status-item status-time' },
       span({ class: 'status-term' }, '最終更新'),
@@ -167,7 +191,20 @@ function MiniMeter() {
   );
 }
 
+// 実モデル用の画面では、料金を取得できない。金額は作らず、AIを終了しても続くことだけを伝える
+const LiveMeter = () =>
+  a(
+    { class: 'mini-meter mini-meter-unknown', href: '#/', title: store.meta.stop_notice },
+    span({ class: 'lamp', 'aria-hidden': 'true' }),
+    span({ class: 'mini-meter-state' }, 'Podの料金'),
+    strong(null, NOT_READ),
+  );
+
 // --- お知らせ帯 -------------------------------------------------------
+
+const CHECK_SERVER = live
+  ? 'PCのSSH転送が切れていないか、Podの中で管理画面が動いているかを確認してください。'
+  : '管理画面を起動したウィンドウを確認してください。';
 
 function OfflineBanner() {
   if (store.online) return null;
@@ -180,7 +217,8 @@ function OfflineBanner() {
       p(
         null,
         `表示は ${clock(store.receivedAt)} に受け取った内容です。Podの停止や課金の終了を意味するものではありません。`,
-        '管理画面を起動したウィンドウを確認してください。つながると自動で更新します。',
+        CHECK_SERVER,
+        'つながると自動で更新します。',
       ),
     ),
   );
@@ -188,8 +226,8 @@ function OfflineBanner() {
 
 function IdleBanner() {
   const { idle, settings } = store.server;
-  // 切れている間は残り時間が分からないので、予告は出さない
-  if (idle.phase !== 'notice' || !store.online) return null;
+  // 切れている間は残り時間が分からないので、予告は出さない。実モデル用には、自動停止がない
+  if (idle?.phase !== 'notice' || !store.online) return null;
   return section(
     { class: 'banner banner-warn', 'aria-labelledby': 'idle-title' },
     h(Icon, { name: 'clock', size: 24 }),

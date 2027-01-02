@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import subprocess
+import threading
 from collections.abc import Callable
 from pathlib import Path
 from unittest import mock
@@ -12,6 +13,9 @@ from rehearsal.__main__ import main
 from rehearsal.stage import PORTS, Stage
 from restore.japanese import GUIDE, make_notebooks
 from restore.kit import RESTORER
+from runpod_manager.modes import Mode
+from runpod_manager.web import launcher
+from tests.live import free_port, other_server
 from tests.restoring import Restoring, snapshot, unreadable, without_real_software
 
 _RUN = Stage.run
@@ -80,11 +84,64 @@ class Rehearsal(Restoring):
         found = [tuple(int(command[command.index(name) + 1]) for name in names) for command in self.used]
         self.assertEqual(found, [(8801, PORTS["jupyter_port"]), (8801, 8901), (8801, 8901)])
 
+    def test_kind_of_screen(self) -> None:
+        """第4回T02：管理画面の種類は、付けたときだけ復元処理に渡す。代わりの推論サーバーは、頼んだときだけ、専用の場所に用意する"""
+        place = self.stage.folder / "simulated-chat"
+        before = snapshot(self.stage.folder)
+        self.assertEqual(self.run_main("start")[0], 0)
+        self.assertEqual(self.run_main("check", "--mode", "gemma", "--simulate-chat")[0], 0)
+        code, text = self.run_main("start", "--simulate-chat")
+        self.assertEqual((code, "--mode gemma と一緒に" in text), (2, True), text)
+        self.assertEqual(snapshot(self.stage.folder), before, "頼んでいないのに、代わりのモデルを作っています")
+
+        given = ("--mode", "gemma", "--simulate-chat")
+        self.assertEqual(self.run_main("start", *given)[0], 0)
+        lock = json.loads((place / "rehearsal.json").read_text(encoding="utf-8"))
+        self.assertEqual(lock["port"], 18080, "本物の番号（8080）と取り違えるおそれがあります")
+        added = set(snapshot(self.stage.persistent)) - {name.removeprefix("persistent/") for name in before}
+        self.assertEqual({name.rpartition("/")[0] for name in added}, {
+            "models/gemma-rehearsal/rehearsal", "models/llama-rehearsal/rehearsal",
+        })  # fmt: skip
+        # 動いている間に作り直すと、届いた内容の控えが消える
+        (place / "requests.jsonl").write_text("{}\n", encoding="utf-8")
+        self.assertEqual(self.run_main("switch", self.release, *given)[0], 1)  # まだ復元していない
+        self.assertEqual((place / "requests.jsonl").read_text(encoding="utf-8"), "{}\n")
+
+        words = [command[4 : command.index("--rehearsal")] for command in self.used]
+        self.assertEqual(words, [
+            [], ["--mode", "gemma"], [*given, str(place)], [self.release, *given, str(place)],
+        ])  # fmt: skip
+
+    def test_chat_cleans_up_only_its_own(self) -> None:
+        """第4回T02：会話の模擬試験は、もとからあるファイルに触れず、自分で作った場所だけを片付ける"""
+        mine = self.stage.folder / "chat" / "大切なメモ.txt"
+        mine.parent.mkdir()
+        mine.write_text("消さないでください", encoding="utf-8")
+        before = snapshot(self.stage.folder)
+        port, other = free_port(), other_server(0)
+        opened, results = threading.Event(), []
+        with mock.patch.object(launcher, "open_browser", lambda _: opened.set()):
+            used = threading.Thread(target=lambda: results.append(self.run_main("chat", "--chat-port", str(port))))
+            used.start()
+            self.assertTrue(opened.wait(20))
+            self.assertEqual(launcher.running_mode(port), Mode.GEMMA)
+            self.assertNotEqual(snapshot(self.stage.folder), before)
+            self.assertEqual(launcher.stop(port), 0)
+            used.join(20)
+        self.assertEqual([code for code, _ in results], [0], results)
+        self.assertEqual(snapshot(self.stage.folder), before)
+
+        # ほかのソフトが番号を使っているときは、この操作で使える項目の名前を案内する
+        with other:
+            code, text = self.run_main("chat", "--chat-port", str(other.getsockname()[1]))
+        self.assertEqual((code, "--chat-port" in text), (1, True), text)
+        self.assertEqual(snapshot(self.stage.folder), before)
+
     def test_not_prepared(self) -> None:
         """準備の前に起動しようとしたら、何も作らずに、先にすることを伝える"""
         self.stage.config.unlink()
         before = snapshot(self.stage.folder)
-        for more in ((), ("--manager-port", "8801")):
+        for more in ((), ("--manager-port", "8801"), ("--mode", "gemma", "--simulate-chat")):
             code, text = self.run_main("start", *more)
             self.assertEqual(code, 1)
             self.assert_explained(text, "用意がありません", "prepare を実行してください")

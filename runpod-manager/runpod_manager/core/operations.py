@@ -20,6 +20,7 @@ class StageKey(StrEnum):
     CHECK = "check"
     SHUTDOWN = "shutdown"
     VRAM = "vram"
+    PREPARE = "prepare"
     LAUNCH = "launch"
     RESPOND = "respond"
     POD_REQUEST = "pod_request"
@@ -75,13 +76,20 @@ class Operation:
     @property
     def launching(self) -> bool:
         """新AIを起動している段階か。"""
-        return not self.finished and self.current.key in (StageKey.LAUNCH, StageKey.RESPOND)
+        return not self.finished and self.current.key in (
+            StageKey.PREPARE,
+            StageKey.LAUNCH,
+            StageKey.RESPOND,
+        )
 
 
 def build_stages(
     kind: OpKind, source: str | None, target: str | None, timings: OperationTimings
 ) -> list[Stage]:
-    """手順の並び。旧AIの終了 → VRAMの解放確認 → 新AIの起動 → 応答確認 の順を崩さない。"""
+    """手順の並び。旧AIの終了 → VRAMの解放確認 → 新AIの起動 → 応答確認 の順を崩さない。
+
+    点検のある接続先では、起動の前に点検を置く。VRAMの空きは、その中で確かめる。
+    """
     stages: list[Stage] = []
 
     if kind is OpKind.POD_STOP:
@@ -98,14 +106,20 @@ def build_stages(
         if kind is OpKind.RECOVER:
             label = f"「{ai_name(source)}」の残った処理を片付け"
         else:
-            stages.append(Stage(StageKey.CHECK, "処理中の作業がないことを確認"))
+            stages.append(
+                Stage(StageKey.CHECK, "処理中の作業がないことを確認", timings.interrupt)
+            )
             label = f"「{ai_name(source)}」を終了"
         stages.append(Stage(StageKey.SHUTDOWN, label, timings.shutdown))
         stages.append(Stage(StageKey.VRAM, "VRAMの解放を確認", timings.vram_release))
-    else:
+    elif timings.prepare is None:
         stages.append(Stage(StageKey.VRAM, "VRAMの空きを確認", timings.vram_release))
 
     if target is not None:
+        if timings.prepare is not None:
+            stages.append(
+                Stage(StageKey.PREPARE, "ファイル、空き容量、GPU、ポートを点検", timings.prepare)
+            )
         stages.append(
             Stage(StageKey.LAUNCH, f"「{ai_name(target)}」のモデルを読み込み", timings.launch)
         )

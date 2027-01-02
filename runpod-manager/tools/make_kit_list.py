@@ -21,8 +21,8 @@ from runpod_manager import __version__
 
 PLACE = PROJECT / "docs" / "復元用ファイルの一覧.md"
 _ABOUT = {
-    "restorer": "復元処理の本体",
-    "manager": "統合管理画面（デモ）",
+    "restorer": "復元処理と、モデルの準備の本体",
+    "manager": "統合管理画面（デモと実モデル用）",
     "japanese": "日本語フォント",
     "python": "Python本体",
     "packages": "JupyterLab、日本語パック、これらが使う部品（wheel）",
@@ -30,6 +30,7 @@ _ABOUT = {
 _LAYOUT = """```text
 <永続領域>/                      Podでは、ボリュームのマウント先（想定は /workspace）
   models/                        モデル。復元処理は、中を読みも書きもしない
+    <名前>/<リビジョン>/         model fetch が置いたもの。verified.json を最後に書くので、あれば照合が終わっている
   setup/
     volume.json                  この保存先の識別番号
     restore.sh                   復元の入口

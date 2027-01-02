@@ -16,6 +16,7 @@ from typing import Any
 from ...core.catalog import CATALOG, SPECS, AiSpec
 from ...core.forms import InputFile, JobRequest
 from ..base import (
+    Abilities,
     Area,
     Clock,
     Evacuation,
@@ -217,6 +218,9 @@ class SimulatedBackend:
         respond=8.0,
         pod_stop=10.0,
         vram_released_mib=600,
+    )
+    abilities = Abilities(
+        services=frozenset(SPECS), pod=True, files=True, interrupt=False, max_active_jobs=20
     )
 
     def __init__(self, clock: Clock) -> None:
@@ -425,6 +429,10 @@ class SimulatedBackend:
     # ------------------------------------------------------------------
     # AIの起動と終了
     # ------------------------------------------------------------------
+
+    def prepare_service(self, service_id: str) -> None:
+        """点検の段階を設けていないため、呼ばれない。"""
+        raise NotImplementedError
 
     def start_service(self, service_id: str) -> None:
         service = self._find_service(service_id)

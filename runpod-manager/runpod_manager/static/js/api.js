@@ -1,9 +1,12 @@
-// 管理画面サーバー（このPCの中）との通信。
+// 管理画面サーバーとの通信。デモではこのPCの中、実モデル用ではPodの中のサーバーが相手になる。
+// 推論サーバーとは直接やり取りせず、必ず管理画面サーバーを通す。
 // アドレスは相対指定にし、後からJupyterなどの配下に置いても動くようにしている。
 
-import { store, update } from './store.js';
+import { MODE, live, store, update } from './store.js';
 
 const TIMEOUT = 5000;
+// 画像1枚の転送を待つ上限。SSH転送の回線が遅いこともある
+const UPLOAD_TIMEOUT = 180_000;
 const FAILURES_UNTIL_OFFLINE = 2;
 const OFFLINE_REASON = '管理画面サーバーに接続できないため、操作できません。';
 
@@ -15,18 +18,21 @@ export class ApiError extends Error {
   }
 }
 
-async function request(path, options = {}) {
+// `stop` は、途中でやめるための合図
+async function request(path, options = {}, { timeout = TIMEOUT, stop = null } = {}) {
+  const limit = AbortSignal.timeout(timeout);
   let response;
   try {
-    response = await fetch(`api/${path}`, { ...options, signal: AbortSignal.timeout(TIMEOUT) });
+    response = await fetch(`api/${path}`, { ...options, signal: stop ? AbortSignal.any([stop, limit]) : limit });
   } catch {
+    if (stop?.aborted) throw new ApiError('STOPPED', '送信をやめました。');
     throw new ApiError('OFFLINE', '管理画面サーバーに接続できません。起動しているか確認してください。');
   }
   return response;
 }
 
-async function json(path, options) {
-  const response = await request(path, options);
+async function json(path, options, waits) {
+  const response = await request(path, options, waits);
   const body = await response.json().catch(() => null);
   if (!response.ok || body === null) {
     const { code = 'ERROR', message = '操作に失敗しました。', field } = body?.error ?? {};
@@ -35,12 +41,37 @@ async function json(path, options) {
   return body;
 }
 
-export const post = (name, payload) =>
-  json(name, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
+// 実モデル用では、どの操作にも、この画面が見ている起動の番号を付ける。
+// 起動し直された後に古い画面から届いた操作は、サーバーが断る
+export const post = (name, payload, waits) =>
+  json(
+    name,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(live ? { instance: store.server.instance, ...payload } : payload),
+    },
+    waits,
+  );
+
+/** 画像を1枚、そのまま送る（実モデル用の会話だけ）。受付番号と、受け取った画像の大きさが返る。 */
+export const upload = (file, { instance, session, request: id, position }, stop) =>
+  json(
+    'chat/attachments',
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/octet-stream',
+        'X-Instance': instance,
+        'X-Session': session,
+        'X-Request-Id': id,
+        'X-Position': String(position),
+        'X-File-Name': encodeURIComponent(file.name.toWellFormed()),
+      },
+      body: file,
+    },
+    { timeout: UPLOAD_TIMEOUT, stop },
+  );
 
 export async function download(path) {
   const response = await request(path);
@@ -54,6 +85,11 @@ let failures = 0;
 
 // 届いた順番が前後しても、古い状態で上書きしない
 export function accept(state) {
+  // 同じ番号のポートで、別のモードの管理画面が起動した。表示も操作も違うので、ページごと読み込み直す
+  if (state.mode !== MODE) {
+    location.reload();
+    return;
+  }
   const current = store.server;
   if (current && current.instance === state.instance && current.sequence > state.sequence) return;
   const restarted = current && current.instance !== state.instance;
@@ -74,6 +110,8 @@ function forgetSession(s) {
   s.ui.errors = {};
   // 番号は1から振り直されるので、残すと、同じ番号になった別のメッセージに前の画像が出る
   s.ui.chatPreviews.clear();
+  s.ui.sent.clear();
+  s.ui.attempt = null;
   for (const form of Object.values(s.ui.forms)) form.refused = null;
   s.logs = { id: -1, entries: [] };
 }
@@ -124,7 +162,8 @@ export async function loadMeta() {
 function interval() {
   const { server } = store;
   if (!store.online || !server) return 1500;
-  const moving = server.operation || server.queue.running || server.transfers.length;
+  // 実モデルの読み込みは何分も続くので、その間まで細かくは確認しない
+  const moving = (server.operation && !live) || server.queue.running || server.transfers.length;
   return moving ? 350 : 1000;
 }
 

@@ -16,7 +16,7 @@ import tempfile
 import threading
 import time
 import unittest
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -148,9 +148,14 @@ def _one_line(text: str) -> str:
 
 
 class AppServer:
-    """利用者と同じ方法で起動した管理画面。"""
+    """利用者と同じ方法で起動した管理画面。`options` は、起動に足す引数。"""
 
-    def __init__(self, port: int | None = None, settings: Path | None = None) -> None:
+    # 終了を頼んでから待つ上限（秒）
+    STOP_SECONDS = 15
+
+    def __init__(
+        self, port: int | None = None, settings: Path | None = None, options: Sequence[str] = ()
+    ) -> None:
         # ふだんは、このフォルダーのものを試験する。復元したものを試験するときだけ、その場所に変える
         self._python, self._place = sys.executable, PROJECT
         if version := os.environ.get(RESTORED):
@@ -170,7 +175,7 @@ class AppServer:
         self.url = f"http://127.0.0.1:{self.port}/"
         env = {k: v for k, v in os.environ.items() if k.upper() in KEPT_ENV}
         self.process = subprocess.Popen(
-            self._command("--no-open", "--settings-dir", str(self.settings)),
+            self._command("--no-open", "--settings-dir", str(self.settings), *options),
             cwd=self._place,
             env={**env, "PYTHONUTF8": "1"},
             stdout=subprocess.PIPE,
@@ -230,7 +235,11 @@ class AppServer:
     def stop(self) -> int:
         """`--stop` で終了し、終了コードを返す。"""
         subprocess.run(
-            self._command("--stop"), cwd=self._place, stdout=subprocess.DEVNULL, check=True, timeout=15
+            self._command("--stop"),
+            cwd=self._place,
+            stdout=subprocess.DEVNULL,
+            check=True,
+            timeout=self.STOP_SECONDS,
         )
         try:
             return self.process.wait(timeout=10)
@@ -535,21 +544,43 @@ class Screen:
         ]
 
 
-class BrowserTest(unittest.TestCase):
-    """1つのクラスにつき、管理画面とChromeを1つずつ起動する。"""
+class PageTest(unittest.TestCase):
+    """1つのクラスにつき、Chromeを1つ起動する。"""
 
     server: AppServer
     chrome: Chrome
+    screen: Screen
 
     @classmethod
     def setUpClass(cls) -> None:
         cls.chrome = Chrome()
         cls.addClassCleanup(cls.chrome.close)
-        cls.server = AppServer()
-        cls.addClassCleanup(cls.server.process.kill)
         cls._folder = tempfile.TemporaryDirectory(prefix="runpod-manager-files-")
         cls.addClassCleanup(cls._folder.cleanup)
         cls.folder = Path(cls._folder.name)
+
+    def _finish(self) -> None:
+        problems = self.screen.problems
+        # data: はChrome内蔵の再生ボタンなどの絵で、通信ではない
+        inside = (self.server.url, f"blob:{self.server.url}", "about:", "data:")
+        outside = [
+            request["url"]
+            for request in self.screen.requests
+            if not request["url"].startswith(inside)
+        ]
+        self.screen.page.close()
+        self.assertEqual(problems, [], "コンソールにエラーがあります")
+        self.assertEqual(outside, [], "このPCの管理画面以外へ通信しようとしました")
+
+
+class BrowserTest(PageTest):
+    """デモの画面の試験。1つのクラスにつき、管理画面も1つだけ起動する。"""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        cls.server = AppServer()
+        cls.addClassCleanup(cls.server.process.kill)
 
     @classmethod
     def tearDownClass(cls) -> None:
@@ -565,16 +596,3 @@ class BrowserTest(unittest.TestCase):
         self.addCleanup(self._finish)
         self.screen.open()
         self.screen.see("起動中のAIはありません")
-
-    def _finish(self) -> None:
-        problems = self.screen.problems
-        # data: はChrome内蔵の再生ボタンなどの絵で、通信ではない
-        inside = (self.server.url, f"blob:{self.server.url}", "about:", "data:")
-        outside = [
-            request["url"]
-            for request in self.screen.requests
-            if not request["url"].startswith(inside)
-        ]
-        self.screen.page.close()
-        self.assertEqual(problems, [], "コンソールにエラーがあります")
-        self.assertEqual(outside, [], "このPCの管理画面以外へ通信しようとしました")

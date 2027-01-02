@@ -2,15 +2,20 @@
 
 どちらも 127.0.0.1 だけで待ち受ける。起動した処理の番号と時刻を記録し、同じ版が動いていれば
 2つ目を起動しない。
+
+管理画面には、デモと実モデル用の2種類がある。どちらも、起動しただけではAIを動かさない。
+実モデル用の画面が起動した推論サーバーは、管理画面を終えるときに、残さずに終わらせる。
 """
 
 import http.client
 import json
 import os
 import secrets
+import shutil
 import subprocess
 import time
 from collections.abc import Callable
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -18,11 +23,33 @@ from urllib.parse import quote
 from . import problems, processes
 from .area import Area, Version, read_json, write_json
 from .japanese import LANGUAGE
+from .kit import DEMO, GEMMA, MODE_LABELS
 from .machine import HOST, Machine
-from .runtime import Runtime, base_environment, lab_environment
+from .runtime import INFERENCE, Runtime, base_environment, lab_environment
 
 TRANSLATION = "@jupyterlab/translation-extension:plugin"
+# 管理画面が名乗る名前。管理画面の側（runpod_manager/modes.py）と同じ
+APPS = {DEMO: "runpod-manager-demo", GEMMA: "runpod-manager-gemma"}
+# AIの処理が動いていない状態。「エラー」は、動いていても使えないので、終了を妨げる理由にはしない
+_RESTING = {"stopped", "not_installed", "not_connected"}
 _TAIL_CHARS = 3000
+
+
+@dataclass(frozen=True)
+class Choice:
+    """起動のしかた。コマンドの指定で決まり、画面からは変えられない。"""
+
+    # 管理画面の設定（配色の選択）を残す場所
+    settings: Path
+    mode: str = DEMO
+    # 実モデル用で、準備を終えたモデルを読む場所
+    models: Path | None = None
+    # 予行演習で、代わりの推論サーバーの用意がある場所
+    simulated: Path | None = None
+
+    @property
+    def label(self) -> str:
+        return f"{MODE_LABELS[self.mode]}{'・模擬試験' if self.simulated else ''}"
 
 
 def ask(
@@ -64,29 +91,49 @@ class Service:
             return None
         return found if processes.alive(found["pid"], found["started"]) else None
 
+    def _facts(self, choice: Choice) -> dict[str, Any]:
+        """版とポートのほかに、違っていれば起動し直すもの。記録にも残す。"""
+        return {}
+
+    def suits(self, running: dict[str, Any], version: Version, port: int, choice: Choice) -> bool:
+        """動いているものが、頼まれたものと同じか。"""
+        wanted = {"release": version.name, "port": port, **self._facts(choice)}
+        return all(running.get(name) == value for name, value in wanted.items())
+
     def url(self, port: int) -> str:
         raise NotImplementedError
 
     def answers(self, port: int) -> bool:
         raise NotImplementedError
 
-    def verify(self, port: int, version: Version) -> str:
-        """応答するだけでなく、期待どおりの状態で動いているか。分かったことを返す。"""
+    def verify(self, port: int, version: Version, choice: Choice, *, fresh: bool) -> str:
+        """応答するだけでなく、期待どおりの状態で動いているか。分かったことを返す。
+
+        `fresh` は、いま起動したものか。前から動いていたものなら、利用者が使っている途中のことがある。
+        """
         raise NotImplementedError
+
+    def conditions(self) -> str:
+        """状態の表示に添える、そのサービスだけの説明。"""
+        return ""
+
+    def in_use(self) -> problems.Problem | None:
+        """いま止めると、利用者の作業が失われるなら、止めずに断る理由。"""
+        return None
 
     # --- 起動と終了 ----------------------------------------------------
 
-    def _launch(self, runtime: Runtime, port: int, settings: Path) -> subprocess.Popen:
+    def _launch(self, runtime: Runtime, port: int, choice: Choice) -> subprocess.Popen:
         raise NotImplementedError
 
     def _ask_to_stop(self, running: dict[str, Any]) -> None:
         raise NotImplementedError
 
-    def start(self, version: Version, port: int, settings: Path) -> str:
+    def start(self, version: Version, port: int, choice: Choice) -> str:
         """起動し、応答と状態を確かめる。確かめられなければ、終了させてから理由を伝える。"""
         try:
-            process = self._process = self._launch(Runtime(version.folder), port, settings)
-            record = {"release": version.name, "port": port, "pid": process.pid}
+            process = self._process = self._launch(Runtime(version.folder), port, choice)
+            record = {"release": version.name, "port": port, "pid": process.pid, **self._facts(choice)}
             write_json(self._record, {**record, "started": processes.started(process.pid) or ""})
             end = time.monotonic() + self.start_seconds
             while not self.answers(port):
@@ -96,7 +143,7 @@ class Service:
                     detail = f"{self.start_seconds:g}秒待っても応答がない"
                     raise problems.start_failed(self.label, detail, self._tail())
                 time.sleep(0.1)
-            return self.verify(port, version)
+            return self.verify(port, version, choice, fresh=True)
         except (OSError, ValueError, LookupError, TypeError, http.client.HTTPException) as error:
             self.stop()
             if isinstance(error, OSError) and problems.is_disk_full(error):
@@ -145,6 +192,17 @@ class ManagerService(Service):
     option = "--manager-port"
     default_port = 8790
     start_seconds = 60
+    # 終了を頼んでから待つ上限。動いている推論サーバーが終わるまで、管理画面が最大60秒待つ
+    stop_seconds = 75
+
+    @property
+    def running(self) -> dict[str, Any] | None:
+        found = super().running
+        # 0.3.1 までの復元処理が書いた記録には、種類がない
+        return {"mode": DEMO, "simulated": None, **found} if found else None
+
+    def _facts(self, choice: Choice) -> dict[str, Any]:
+        return {"mode": choice.mode, "simulated": str(choice.simulated) if choice.simulated else None}
 
     def url(self, port: int) -> str:
         return f"http://{HOST}:{port}/"
@@ -154,25 +212,87 @@ class ManagerService(Service):
             str(runtime.python), "-X", "utf8", "-s", "-m", "runpod_manager", "--port", str(port), *more,
         ]  # fmt: skip
 
-    def _launch(self, runtime: Runtime, port: int, settings: Path) -> subprocess.Popen:
-        command = self._command(runtime, port, "--no-open", "--settings-dir", str(settings))
+    def _launch(self, runtime: Runtime, port: int, choice: Choice) -> subprocess.Popen:
+        # 前の管理画面が強制終了されていると、推論サーバーだけが残り、GPUとポートを使い続けていることがある
+        if not self._end_inference():
+            raise problems.stop_failed(["前回の推論サーバー"])
+        options = ["--no-open", "--settings-dir", str(choice.settings)]
+        # デモだけの版（0.3.1まで）は、種類の指定を知らない
+        if choice.mode != DEMO:
+            options += ["--mode", choice.mode, "--work-dir", str(runtime.inference)]
+            options += ["--models-dir", str(choice.models)] if choice.models else []
+            options += ["--rehearsal", str(choice.simulated)] if choice.simulated else []
+        command = self._command(runtime, port, *options)
         return processes.spawn(command, cwd=runtime.manager, env=base_environment(), log=self._log)
 
-    def answers(self, port: int) -> bool:
+    def _ping(self, port: int) -> str | None:
+        """応答した管理画面の種類。管理画面でなければ None。"""
         try:
-            return json.loads(ask(port, "GET", "/api/ping")[1]).get("app") == "runpod-manager-demo"
+            app = json.loads(ask(port, "GET", "/api/ping")[1]).get("app")
         except (OSError, ValueError, AttributeError, http.client.HTTPException):
-            return False
+            return None
+        return next((mode for mode, name in APPS.items() if name == app), None)
 
-    def verify(self, port: int, version: Version) -> str:
+    def answers(self, port: int) -> bool:
+        return self._ping(port) is not None
+
+    def verify(self, port: int, version: Version, choice: Choice, *, fresh: bool) -> str:
         page = ask(port, "GET", "/")[1].decode("utf-8")
         meta = json.loads(ask(port, "GET", "/api/meta")[1])
-        state = json.loads(ask(port, "GET", "/api/state")[1])
-        started = [service["id"] for service in state["services"] if service["state"] != "stopped"]
-        if '<html lang="ja"' not in page or "demo" not in state or started:
-            detail = f"表示か状態が想定と違います。動いているAI：{started}"
-            raise problems.start_failed(self.label, detail, self._tail())
-        return f"版 {meta['version']}。デモ・実機未接続。AIは起動していません"
+        state = self._state(port)
+        # 0.3.1 までの版は、種類を答えない。デモの状態があるかで見分ける
+        shown = state.get("mode", DEMO if "demo" in state else "不明")
+        wrong = []
+        if not choice.mode == shown == self._ping(port) or ("demo" in state) != (choice.mode == DEMO):
+            wrong.append(f"管理画面の種類が指定と違います（指定：{choice.mode}、実際：{shown}）")
+        if bool(state.get("rehearsal")) != bool(choice.simulated):
+            wrong.append("模擬試験の指定と、実際の接続先が違います")
+        if '<html lang="ja"' not in page:
+            wrong.append("日本語で表示されません")
+        working = [s["name"] for s in state["services"] if s["state"] not in _RESTING]
+        if working and fresh:
+            wrong.append(f"起動していないはずのAIが動いています：{'、'.join(working)}")
+        if wrong:
+            raise problems.start_failed(self.label, "。".join(wrong), self._tail())
+        if choice.mode == DEMO:
+            about = f"デモの中で、架空のAIが動いています（{'、'.join(working)}）" if working else "AIは起動していません"
+        else:
+            about = f"{'AIが動いています' if working else 'AIは起動していません'}（{self._conditions(state)}）"
+        return f"版 {meta['version']}。{choice.label}。{about}"
+
+    @staticmethod
+    def _state(port: int) -> dict[str, Any]:
+        return json.loads(ask(port, "GET", "/api/state")[1])
+
+    @staticmethod
+    def _conditions(state: dict[str, Any]) -> str:
+        """この画面からつながるAIの、名前と状態。"""
+        return "、".join(f"{s['name']}：{s['label']}" for s in state["services"] if s["state"] != "not_connected")
+
+    def conditions(self) -> str:
+        """管理画面の種類と、つながるAIの状態。デモの架空のAIは出さない。"""
+        running = self.running
+        if not running:
+            return ""
+        label = f"{MODE_LABELS.get(running['mode'], running['mode'])}{'・模擬試験' if running['simulated'] else ''}"
+        if running["mode"] == DEMO:
+            return label
+        try:
+            return f"{label}（{self._conditions(self._state(running['port']))}）"
+        except (OSError, ValueError, LookupError, TypeError, http.client.HTTPException):
+            return label
+
+    def in_use(self) -> problems.Problem | None:
+        """実モデルの会話AIが動いているか。デモの架空のAIは、止めても何も失われない。"""
+        running = self.running
+        if not running or running["mode"] == DEMO:
+            return None
+        try:
+            services = self._state(running["port"])["services"]
+            names = [s["name"] for s in services if s["state"] not in {*_RESTING, "error"}]
+        except (OSError, ValueError, LookupError, TypeError, http.client.HTTPException):
+            return None
+        return problems.ai_running(names) if names else None
 
     def _ask_to_stop(self, running: dict[str, Any]) -> None:
         runtime = Runtime(self.area.versions_folder / running["release"])
@@ -182,8 +302,26 @@ class ManagerService(Service):
             env=base_environment(),
             stdin=subprocess.DEVNULL,
             capture_output=True,
-            timeout=20,
+            timeout=self.stop_seconds,
         )
+
+    def stop(self) -> bool:
+        return super().stop() and self._end_inference()
+
+    def _end_inference(self) -> bool:
+        """管理画面が終わった後に残っている推論サーバーを、終わらせる。
+
+        終わらせるのは、一時領域の展開先にある実行ファイルで動いているものだけ。
+        """
+        for folder in self.area.versions_folder.glob(f"*/{INFERENCE}"):
+            for pid in processes.running_in(folder):
+                start = processes.started(pid)
+                if start and not processes.terminate(pid, start):
+                    return False
+            for left in folder.glob("run-*"):
+                # 起動の途中で強制終了されたときに残る、一時鍵の置き場所
+                shutil.rmtree(left, ignore_errors=True)
+        return True
 
 
 class LabService(Service):
@@ -211,7 +349,7 @@ class LabService(Service):
     def ask(self, port: int, method: str, path: str) -> tuple[int, bytes]:
         return ask(port, method, path, {"Authorization": f"token {self.token}"}, timeout=30)
 
-    def _launch(self, runtime: Runtime, port: int, settings: Path) -> subprocess.Popen:
+    def _launch(self, runtime: Runtime, port: int, choice: Choice) -> subprocess.Popen:
         for folder in ("config", "data", "runtime", "settings", "workspaces", "ipython"):
             (self.area.jupyter / folder).mkdir(exist_ok=True)
         self._token_file.unlink(missing_ok=True)
@@ -251,7 +389,12 @@ class LabService(Service):
         except (OSError, ValueError, LookupError, TypeError, http.client.HTTPException):
             return 0
 
-    def verify(self, port: int, version: Version) -> str:
+    def in_use(self) -> problems.Problem | None:
+        running = self.running
+        count = self.kernels(running["port"]) if running else 0
+        return problems.notebooks_running(count) if count else None
+
+    def verify(self, port: int, version: Version, choice: Choice, *, fresh: bool) -> str:
         setting = json.loads(self.ask(port, "GET", f"/lab/api/settings/{quote(TRANSLATION, safe='@/:')}")[1])
         chosen = setting["settings"].get("locale")
         default = setting["schema"]["properties"]["locale"]["default"]
@@ -302,7 +445,7 @@ class Services:
         self,
         version: Version,
         ports: dict[Service, int],
-        settings: Path,
+        choice: Choice,
         started: Callable[[Service, int, str, bool], None],
     ) -> None:
         """`version` で動いている状態にする。動いているものは、そのまま使う。
@@ -313,8 +456,7 @@ class Services:
         kept, replaced = [], {}
         for service, port in ports.items():
             if running := service.running:
-                same = (running["release"], running["port"]) == (version.name, port)
-                if same and service.answers(port):
+                if service.suits(running, version, port, choice) and service.answers(port):
                     kept.append(service)
                 else:
                     replaced[service] = running
@@ -322,27 +464,31 @@ class Services:
         try:
             for service, port in ports.items():
                 if service in kept:
-                    started(service, port, service.verify(port, version), False)
+                    started(service, port, service.verify(port, version, choice, fresh=False), False)
                 else:
-                    started(service, port, service.start(version, port, settings), True)
+                    started(service, port, service.start(version, port, choice), True)
         except BaseException as error:
-            back = self._go_back(replaced, settings) if isinstance(error, Exception) else {}
+            back = self._go_back(replaced, choice) if isinstance(error, Exception) else {}
             if back and isinstance(error, problems.Problem):
                 names = "、".join(f"{label} {release}" for label, release in back.items())
                 error.effect = f"前の版（{names}）を起動し直しました。いままでどおり使えます。"
                 error.next = problems.after_going_back(next(iter(back.values())))
             raise
 
-    def _go_back(self, replaced: dict[Service, dict[str, Any]], settings: Path) -> dict[str, str]:
-        """止めた版を起動し直す。起動できたものの、サービスと版の名前を返す。"""
+    def _go_back(self, replaced: dict[Service, dict[str, Any]], choice: Choice) -> dict[str, str]:
+        """止めた版を、前と同じ種類で起動し直す。起動できたものの、サービスと版の名前を返す。"""
         back = {}
         for service, running in replaced.items():
             old = self.area.version(running["release"])
             if old is None:
                 continue
             service.stop()
+            simulated = running.get("simulated")
+            before = replace(
+                choice, mode=running.get("mode", DEMO), simulated=Path(simulated) if simulated else None
+            )
             try:
-                service.start(old, running["port"], settings)
+                service.start(old, running["port"], before)
             except problems.Problem:
                 continue
             back[service.label] = old.name
@@ -353,10 +499,10 @@ class Services:
         self._stop([s for s in self.all if (running := s.running) and running["release"] == name])
 
     def _stop(self, services: list[Service]) -> None:
-        """終了させる。JupyterLabで計算が動いていれば、何も止めずに断る。"""
-        if self.lab in services and (running := self.lab.running):
-            if count := self.lab.kernels(running["port"]):
-                raise problems.notebooks_running(count)
+        """終了させる。JupyterLabの計算か、会話AIが動いていれば、何も止めずに断る。"""
+        for service in services:
+            if problem := service.in_use():
+                raise problem
         for service in services:
             if not service.stop():
                 raise problems.stop_failed([service.label])

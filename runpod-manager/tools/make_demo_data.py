@@ -79,7 +79,8 @@ def tree(x: float, ground: float, size: float, color: str) -> str:
     return f'<path d="{layers}" fill="{color}"/>'
 
 
-def scene_svg(name: str, width: int, height: int, seed: float) -> str:
+def scene_svg(name: str, width: int, height: int, seed: float, *, label: bool = True) -> str:
+    """風景の絵。同梱する見本には、左上に「デモ結果」と入れる。"""
     scene = SCENES[name]
     horizon = height * 0.62
     unit = min(width, height)
@@ -119,6 +120,10 @@ def scene_svg(name: str, width: int, height: int, seed: float) -> str:
         )
     )
     font = unit * 0.036
+    tag = f"""<g transform="translate({unit * 0.035:.1f},{unit * 0.035:.1f})">
+<rect width="{font * 5.4:.1f}" height="{font * 2:.1f}" rx="{font * 0.4:.1f}" fill="#0b1220" opacity=".78"/>
+<text x="{font * 2.7:.1f}" y="{font * 1.36:.1f}" font-size="{font:.1f}" font-weight="700" fill="#fff"
+ text-anchor="middle" font-family="'BIZ UDPGothic','Yu Gothic UI',sans-serif">{escape('デモ結果')}</text></g>"""
     return f"""<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}">
 <defs><linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">{sky}</linearGradient>
 <linearGradient id="water" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="{scene['water'][0]}"/>
@@ -130,10 +135,14 @@ def scene_svg(name: str, width: int, height: int, seed: float) -> str:
 <circle cx="{cx:.1f}" cy="{cy:.1f}" r="{radius:.1f}" fill="{color}"/>
 {ridges}<rect y="{horizon:.1f}" width="{width}" height="{height - horizon:.1f}" fill="url(#water)"/>
 {glints}<path d="{shore}" fill="{scene['front']}"/>{trees}
-<g transform="translate({unit * 0.035:.1f},{unit * 0.035:.1f})">
-<rect width="{font * 5.4:.1f}" height="{font * 2:.1f}" rx="{font * 0.4:.1f}" fill="#0b1220" opacity=".78"/>
-<text x="{font * 2.7:.1f}" y="{font * 1.36:.1f}" font-size="{font:.1f}" font-weight="700" fill="#fff"
- text-anchor="middle" font-family="'BIZ UDPGothic','Yu Gothic UI',sans-serif">{escape('デモ結果')}</text></g></svg>"""
+{tag if label else ''}</svg>"""
+
+
+def draw(chrome: Chrome, path: Path, svg: str, width: int, height: int) -> None:
+    page = chrome.new_page()
+    page.viewport(width, height)
+    page.set_content(f"<style>*{{margin:0}}svg{{display:block}}</style>{svg}")
+    page.screenshot(path)
 
 
 def make_images() -> None:
@@ -145,13 +154,8 @@ def make_images() -> None:
     ]
     jobs += [("edited_1", "day", 912, 624, 0.6), ("edited_2", "autumn", 912, 624, 0.6)]
     with Chrome() as chrome:
-        page = chrome.new_page()
         for name, scene, width, height, seed in jobs:
-            page.viewport(width, height)
-            page.set_content(
-                f"<style>*{{margin:0}}svg{{display:block}}</style>{scene_svg(scene, width, height, seed)}"
-            )
-            page.screenshot(DATA / "images" / f"{name}.png")
+            draw(chrome, DATA / "images" / f"{name}.png", scene_svg(scene, width, height, seed), width, height)
 
 
 # --- 音声 -------------------------------------------------------------

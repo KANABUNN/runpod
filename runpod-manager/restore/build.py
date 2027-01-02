@@ -170,6 +170,7 @@ class Builder:
             "release": self._release.name,
             "content": self._manifest.content,
             "target": self._target,
+            "modes": list(self._manifest.modes),
             "restored_at": datetime.now().astimezone().isoformat(timespec="seconds"),
             "bytes": sum(size for size in files.values() if isinstance(size, int)),
             "files": files,

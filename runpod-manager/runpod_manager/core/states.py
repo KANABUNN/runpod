@@ -11,6 +11,8 @@ class PodState(StrEnum):
 
 
 class AiState(StrEnum):
+    # この画面からは、まだつないでいない
+    NOT_CONNECTED = "not_connected"
     NOT_INSTALLED = "not_installed"
     STOPPED = "stopped"
     STARTING = "starting"
@@ -28,6 +30,7 @@ POD_LABELS = {
 }
 
 AI_LABELS = {
+    AiState.NOT_CONNECTED: "未接続",
     AiState.NOT_INSTALLED: "未導入",
     AiState.STOPPED: "停止中",
     AiState.STARTING: "起動中",
@@ -35,4 +38,11 @@ AI_LABELS = {
     AiState.BUSY: "処理中",
     AiState.ENDING: "終了中",
     AiState.ERROR: "エラー",
+}
+
+# 実モデルでは、起動の大半がモデルの読み込みで、処理は返答の生成だけになる
+LIVE_AI_LABELS = {
+    **AI_LABELS,
+    AiState.STARTING: "読込中",
+    AiState.BUSY: "生成中",
 }

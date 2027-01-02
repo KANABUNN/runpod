@@ -13,12 +13,12 @@ from typing import Any, NoReturn
 from . import japanese, problems, settings
 from .area import Area, Version
 from .build import Builder
-from .kit import RELEASE_NAME, VOLUME_ID, Kit
+from .kit import DEMO, MODE_LABELS, RELEASE_NAME, VOLUME_ID, Kit
 from .machine import Machine
 from .preflight import Plan, Preflight
 from .problems import Problem
 from .report import OK, Report, explain, pad
-from .services import Service, Services
+from .services import Choice, Service, Services
 
 MIN_PYTHON = (3, 12)
 _PREPARE = "手元のPCで復元用の一式を準備して、ボリュームへ入れてください。"
@@ -46,7 +46,7 @@ def port_number(value: str) -> int:
     return int(value)
 
 
-def _place(value: str) -> Path:
+def place(value: str) -> Path:
     if not value.strip():
         raise argparse.ArgumentTypeError("フォルダーを指定してください。")
     return Path(os.path.abspath(value))
@@ -157,6 +157,8 @@ class Session:
             others = [v.name for v in self._area.versions()]
             if version is None or version.damage():
                 raise problems.version_unusable(name, [other for other in others if other != name])
+            if self._options.mode not in version.modes:
+                raise problems.mode_not_available(name, MODE_LABELS[self._options.mode])
             if self._kit is None:
                 raise problems.source_not_given()
             self._launch(version, self._ports())
@@ -218,7 +220,8 @@ class Session:
         return Preflight(self._kit, self._area, self._machine, self._report, rehearsal=self._options.rehearsal)
 
     def _preflight(self, *, deep: bool = False) -> Plan:
-        return self._checker().run(self._options.volume_id, self._options.release, deep=deep)
+        options = self._options
+        return self._checker().run(options.volume_id, options.release, mode=options.mode, deep=deep)
 
     def _ours(self):
         """すでに使っている一時領域だけを開く。なければ作らずに止まる。"""
@@ -246,8 +249,14 @@ class Session:
         self._report.heading(f"起動（版 {version.name}）")
         japanese.make_notebooks(self._area)
         assert self._kit
-        # 配色の選択は、Podを停止しても残るように永続領域へ置く
-        self._services.bring_up(version, ports, self._kit.settings / "manager", self._started)
+        choice = Choice(
+            # 配色の選択は、Podを停止しても残るように永続領域へ置く
+            settings=self._kit.settings / "manager",
+            mode=self._options.mode,
+            models=self._kit.models,
+            simulated=self._options.simulate_chat,
+        )
+        self._services.bring_up(version, ports, choice, self._started)
         self._area.set_current(version.name, str(self._kit.root))
         self._area.tidy()
 
@@ -258,6 +267,9 @@ class Session:
         seconds = self._report.seconds
         self._report.save(self._area.logs, "成功")
         print(f"\n使えるようになりました（{seconds:.1f}秒）。どちらも、このPC（コンテナー）の中からだけ開けます。")
+        if self._options.mode != DEMO:
+            print("会話AIは、管理画面の「会話・画像認識」から起動します。この操作では起動しません。")
+            print("AIを終了しても、Podの料金は続きます。利用後は、RunpodでPodを停止してください。")
         print(f"この後の操作は、{self._options.command} の代わりに次の言葉を付けて実行します。")
         if self._options.called_as:
             print("  open    画面をChromeで開く")
@@ -271,7 +283,8 @@ class Session:
         if not running:
             return "停止中"
         answer = "" if service.answers(running["port"]) else "（応答がありません）"
-        return f"起動中{answer}  {service.url(running['port'])}  版 {running['release']}"
+        about = f"  {conditions}" if (conditions := service.conditions()) else ""
+        return f"起動中{answer}  {service.url(running['port'])}  版 {running['release']}{about}"
 
     # --- 失敗の案内 ----------------------------------------------------
 
@@ -282,8 +295,8 @@ class Session:
             return self._options.called_as
         options = self._options
         given = (("--persistent", options.persistent), ("--temporary", options.temporary), ("--volume-id", options.volume_id))
-        entry = f"sh {_quote(options.entry)}" if options.entry else "restore.pyz"
-        return " ".join([entry, *(f"{name} {_quote(str(value))}" for name, value in given if value)])
+        entry = f"sh {quoted(options.entry)}" if options.entry else "restore.pyz"
+        return " ".join([entry, *(f"{name} {quoted(str(value))}" for name, value in given if value)])
 
     def _effects(self, problem: Problem) -> list[str]:
         """影響を受けた範囲。決まり文句ではなく、いまの状態を調べて伝える。"""
@@ -342,7 +355,7 @@ class Session:
             self._report.save(self._area.logs, "中断")
 
 
-def _quote(value: str) -> str:
+def quoted(value: str) -> str:
     return f'"{value}"' if set(value) & set(" 　()&;'") else value
 
 
@@ -352,30 +365,35 @@ _COMMANDS = {
     "switch": "復元済みの別の版に切り替える（例：switch 0001-0.3.1）",
     "status": "起動の状態と、復元済みの版を表示する",
     "url": "JupyterLabを開くための、合言葉の付いたアドレスを表示する",
-    "stop": "管理画面とJupyterLabを終了する。作業フォルダーのファイルは残る",
+    "stop": "管理画面とJupyterLabを終了する。会話AIも終わる。作業フォルダーのファイルは残る",
     "save-settings": "JupyterLabの設定だけを、永続領域に控える。ノートやテキストは控えない",
 }
 # 永続領域がなければできない操作
 NEEDS_KIT = ("check", "start", "save-settings")
+# 管理画面の種類を選べる操作
+TAKES_MODE = ("check", "start", "switch")
 
 
 def _parser() -> Parser:
     parser = Parser(
         prog="restore",
         description="日本語環境と統合管理画面を、永続領域の一式から復元して起動する。",
-        epilog="\n".join(f"  {pad(name, 16)}{text}" for name, text in _COMMANDS.items()),
+        epilog="\n".join(f"  {pad(name, 16)}{text}" for name, text in _COMMANDS.items())
+        + "\n\n会話AIのモデルの準備は、別の操作（model）で行う。使い方は、model --help で表示する。",
     )
     add = parser.add_argument
     add("command", choices=_COMMANDS, metavar="操作", help="下の一覧から1つ")
     add("version", nargs="?", type=_match(RELEASE_NAME, "版の名前ではありません。"), metavar="版", help="switch で使う版")
-    add("--persistent", type=_place, metavar="フォルダー", help="永続領域のマウント先。中に setup と models がある")
-    add("--temporary", type=_place, required=True, metavar="フォルダー", help="一時領域。実行環境を作る場所")
+    add("--persistent", type=place, metavar="フォルダー", help="永続領域のマウント先。中に setup と models がある")
+    add("--temporary", type=place, required=True, metavar="フォルダー", help="一時領域。実行環境を作る場所")
     add("--volume-id", type=_match(VOLUME_ID, "識別番号の形ではありません。"), metavar="番号", help="保存先の識別番号")
     add("--release", type=_match(RELEASE_NAME, "版の名前ではありません。"), metavar="版", help="使う版（初期値はいちばん新しい版）")
+    add("--mode", choices=MODE_LABELS, metavar="種類", help="管理画面の種類。demo はデモ（初期値）、gemma は実モデル用。どちらも、AIは起動しない")
     add("--manager-port", type=port_number, metavar="番号", help="管理画面のポート（初期値 8790）")
     add("--jupyter-port", type=port_number, metavar="番号", help="JupyterLabのポート（初期値 8890）")
     add("--rehearsal", action="store_true", help="予行演習。普通のフォルダーをボリュームの代わりに使う")
     add("--simulate-free-mib", type=int, metavar="MiB", help="予行演習で、空き容量をこの値に見せかける")
+    add("--simulate-chat", type=place, metavar="フォルダー", help="予行演習で、代わりの推論サーバーの用意がある場所")
     # 案内に表示する、このコマンドの呼び出し方。restore.sh と予行演習が付ける
     add("--called-as", default="", help=argparse.SUPPRESS)
     add("--entry", default="", help=argparse.SUPPRESS)
@@ -391,8 +409,14 @@ def _parse(arguments: Sequence[str]) -> argparse.Namespace:
         parser.error("switch の後に、切り替える版の名前を書いてください。復元済みの版は、status で確かめられます。")
     if options.command != "switch" and options.version:
         parser.error("版の名前だけを書けるのは、switch のときです。ほかの操作では --release を使ってください。")
-    if options.simulate_free_mib is not None and not options.rehearsal:
-        parser.error("--simulate-free-mib は、--rehearsal と一緒に使ってください。")
+    for name in ("simulate_free_mib", "simulate_chat"):
+        if getattr(options, name) is not None and not options.rehearsal:
+            parser.error(f"--{name.replace('_', '-')} は、--rehearsal と一緒に使ってください。")
+    if options.mode and options.command not in TAKES_MODE:
+        parser.error(f"--mode を付けられるのは、{'、'.join(TAKES_MODE)} のときです。")
+    options.mode = options.mode or DEMO
+    if options.simulate_chat and options.mode == DEMO:
+        parser.error("--simulate-chat は、--mode gemma と一緒に使ってください。")
     return options
 
 

@@ -41,6 +41,29 @@
   font-size: 1rem;
 }
 
+/* 実モデル用。デモの縞模様とは、ひと目で見分けがつくようにする */
+.strip-live {
+  border-bottom-color: var(--primary);
+  background: var(--primary-soft);
+  color: var(--ink);
+}
+
+.strip-live > strong {
+  border-color: var(--primary);
+  background: var(--primary);
+  color: var(--on-primary);
+}
+
+.strip-live .button-strip {
+  border-color: var(--control);
+  background: var(--surface);
+  color: var(--ink);
+}
+
+.strip-live .button-strip:hover:enabled {
+  border-color: var(--primary);
+}
+
 .strip-text {
   overflow: hidden;
   text-overflow: ellipsis;

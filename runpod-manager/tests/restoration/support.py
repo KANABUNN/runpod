@@ -1,15 +1,22 @@
 """試験ごとの専用フォルダーと、測った値の記録。"""
 
+import http.client
+import io
 import json
 import os
 import re
 import shutil
 import signal
 import subprocess
+import sys
+import tarfile
 import tempfile
 import time
+import unittest
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from prepare.__main__ import DOWNLOADS
 from rehearsal.stage import PROJECT, Stage
@@ -20,6 +27,8 @@ from tests.e2e.screen import AppServer
 from tests.restoring import free_port
 
 FACT = "@@fact "
+# 1つ前の版（0.3.1）のソース。第4回の変更を始めた時点の、統合済みの main
+OLD_COMMIT = "1979f6d8ba2489de334809378aa2f9e77559b774"
 # 画面の画像を残すときに、試験の処理へ伝えるための環境変数
 SHOTS = "RESTORATION_SHOTS"
 MENUS = ["ファイル", "編集", "表示", "実行", "カーネル", "タブ", "設定", "ヘルプ"]
@@ -150,6 +159,88 @@ def folder_size(folder: Path) -> tuple[int, int]:
 def newest_record(logs: Path) -> dict:
     """いちばん新しい実行の記録。"""
     return json.loads(max(logs.glob("restore-*.json")).read_text(encoding="utf-8"))
+
+
+def add_old_release(persistent: Path, target: str) -> str:
+    """0.3.1 の版を、そのときのソースと準備の処理で作って置く。いまのコードは使わない。"""
+    packed = subprocess.run(["git", "archive", "--format=tar", OLD_COMMIT], cwd=PROJECT, capture_output=True)
+    if packed.returncode:
+        raise unittest.SkipTest(f"0.3.1 のソース（{OLD_COMMIT[:7]}）を、gitの履歴から取り出せない")
+    with tempfile.TemporaryDirectory(prefix="runpod-manager-old-") as folder:
+        with tarfile.open(fileobj=io.BytesIO(packed.stdout)) as archive:
+            archive.extractall(folder, filter="data")
+        done = subprocess.run(
+            [sys.executable, "-X", "utf8", "-m", "prepare", "--to", str(persistent), "--target", target,
+             "--downloads", str(DOWNLOADS), "--offline"],
+            cwd=folder, stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8",
+        )  # fmt: skip
+    if done.returncode:
+        raise AssertionError(done.stdout + done.stderr)
+    return re.search(r"版 (\S+) を準備しました", done.stdout).group(1)
+
+
+class ChatManager:
+    """復元して動いている、実モデル用の管理画面。画面と同じ要求を送る。"""
+
+    def __init__(self, port: int) -> None:
+        self.port = port
+
+    def ask(self, path: str, **values: Any) -> dict[str, Any]:
+        """値があれば操作、なければ読み取り。"""
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=20)
+        try:
+            body = json.dumps(values) if values else None
+            headers = {"Content-Type": "application/json"} if body else {}
+            connection.request("POST" if body else "GET", f"/api/{path}", body, headers)
+            response = connection.getresponse()
+            data = response.read()
+            if response.status != 200:
+                raise AssertionError(f"{path}：{response.status} {data.decode('utf-8', errors='replace')}")
+            return json.loads(data)
+        finally:
+            connection.close()
+
+    @property
+    def state(self) -> dict[str, Any]:
+        return self.ask("state")
+
+    @property
+    def chat(self) -> str:
+        """会話AIの状態の、画面での呼び名。"""
+        return next(s["label"] for s in self.state["services"] if s["id"] == "chat")
+
+    def run(self, command: str, **values: Any) -> dict[str, Any]:
+        return self.ask(command, instance=self.state["instance"], **values)
+
+    def until(self, done: Callable[[], Any], seconds: float = 60) -> None:
+        end = time.monotonic() + seconds
+        while not done():
+            if time.monotonic() > end:
+                raise AssertionError(f"{seconds:g}秒待っても進みません：{self.chat}、{self.state['failures']}")
+            time.sleep(0.1)
+
+    def start(self) -> None:
+        self.run("ai/start", service="chat")
+        self.until(lambda: self.chat == "利用可能")
+
+    def end(self) -> None:
+        self.run("ai/end", service="chat")
+        self.until(lambda: self.chat == "停止中")
+
+    def say(self, message: str) -> str:
+        """1件を送り、返答が終わるまで待って、その文章を返す。"""
+        fields = self.ask("meta")["forms"]["chat"]["fields"]
+        params = {f["key"]: f["default"] for f in fields if f["kind"] == "number"} | {"system": "", "images": []}
+        job = self.run(
+            "jobs/submit", session="restoration", conversation=self.state["workspace"]["conversation"],
+            request_id=f"request-{time.monotonic_ns()}", service="chat", params={**params, "message": message},
+        )["data"]["job"]  # fmt: skip
+
+        def answer() -> dict[str, Any]:
+            return next(m for m in self.state["workspace"]["messages"] if m["job"] == job and m["role"] == "assistant")
+
+        self.until(lambda: answer()["state"] != "writing")
+        return answer()["text"]
 
 
 class RestoredServer(AppServer):

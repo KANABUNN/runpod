@@ -1,6 +1,6 @@
 """すべてのテストを並行して実行し、結果を表にまとめる。
 
-    python -m tests.run_all            すべて（Chromeを使う試験を含む。1分ほど）
+    python -m tests.run_all            すべて（Chromeを使う試験を含む。2分半ほど）
     python -m tests.run_all --unit     単体テストだけ（30秒ほど）
     python -m tests.run_all --report   結果を docs/試験結果.md にも書き出す
     python -m tests.run_all --restored 版のフォルダー
@@ -41,12 +41,14 @@ BROWSER_MODULES = (
     "tests.e2e.test_attachments",
     "tests.e2e.test_saving",
     "tests.e2e.test_old_screens",
+    "tests.e2e.test_live",
 )
 # 大半は模擬処理の待ち時間なので、CPUの半分まで、最大8件を並行させる
 PARALLEL = max(2, min(8, (os.cpu_count() or 4) // 2))
 # 長くかかるものから始めると、最後に1件だけを待つ時間がなくなり、全体が早く終わる
 LONGEST = (
     "NotWritten", "Scenes", "T07Image", "WithoutPicker", "T07MusicAndScore", "T11Sending", "OldFilesList",
+    "Trouble", "Images", "DefaultIsDemo", "Replies", "LookPc",
     "Cancelled", "OldStopDialog", "T14Controls", "T14Between", "T04Failures", "PreviewCleanup", "T07ChatAndVoice",
     "T03Reservation",
 )  # fmt: skip
@@ -82,6 +84,13 @@ TABLES = (
         "05は容量不足・破損・中断、06は日本語表示、07は既存機能と隔離です。"
         "ここに載せるのは、数十KBの小さな一式を使い、JupyterLabの導入と起動を差し替えた単体テストです。"
         "本物の一式を使う通し試験の結果は [復元試験結果.md](復元試験結果.md) にあります。",
+    ),
+    (
+        "第4回T",
+        "実モデル接続の受入試験（第4回 T01〜T12）",
+        "第4回の依頼書の合格条件です。本物のモデルの代わりに、`rehearsal/chat` の模擬の推論サーバーを"
+        "本番と同じ手順で起動し、127.0.0.1 の中だけで通信しています。返答は「模擬試験の返答」で、"
+        "本物のモデルの品質、速度、VRAMの使用量は確かめていません。",
     ),
 )
 MARK = "@@result "
@@ -176,7 +185,7 @@ def not_run(name: str, reason: str) -> list[Row]:
 def unit_groups() -> list[str]:
     names = sorted(path.stem for path in (PROJECT / "tests" / "unit").glob("test_*.py"))
     # 起動と終了を実際に行うものは長くかかるため、先に始める
-    names.sort(key=lambda name: name not in ("test_restore_services", "test_restore_build"))
+    names.sort(key=lambda name: not name.startswith(("test_restore_", "test_live_")))
     return [f"{UNIT}.{name}" for name in names]
 
 
@@ -223,7 +232,7 @@ def run_group(name: str, command: list[str] | None = None) -> tuple[list[Row], s
 
 def number_of(row: Row) -> str | None:
     """説明の先頭に書いた、合格条件やレビューなどの番号。"""
-    found = re.match(r"(T\d\d|レビュー\d|保存\d\d|復元\d\d)：", row["title"])
+    found = re.match(r"(T\d\d|レビュー\d|保存\d\d|復元\d\d|第4回T\d\d)：", row["title"])
     return found.group(1) if found else None
 
 

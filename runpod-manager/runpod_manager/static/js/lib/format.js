@@ -1,6 +1,8 @@
 // 数値と時刻の表示。取得できない値は「不明」と書き、0には置き換えない。
 
 export const UNKNOWN = '不明';
+// 接続先から受け取れない値。実モデル用の画面で使う
+export const NOT_READ = '未取得';
 
 const integer = new Intl.NumberFormat('ja-JP', { maximumFractionDigits: 0 });
 const oneDecimal = new Intl.NumberFormat('ja-JP', {
@@ -11,6 +13,8 @@ const oneDecimal = new Intl.NumberFormat('ja-JP', {
 export const count = (value) => integer.format(value);
 export const decimal = (value) => oneDecimal.format(value);
 export const gib = (mib) => oneDecimal.format(mib / 1024);
+// 画像の上限の表記。サーバーの説明とそろえる
+export const mebibytes = (size) => `${integer.format(size / 2 ** 20)} MiB`;
 
 export function bytes(size) {
   if (size === null || size === undefined) return UNKNOWN;

@@ -17,7 +17,7 @@ from prepare.__main__ import prepare
 from restore.area import remove
 from restore.kit import Kit
 from tests.restoration.linux import IMAGE
-from tests.restoration.support import DOWNLOADS, PROJECT, Result, fact, run
+from tests.restoration.support import DOWNLOADS, PROJECT, Result, add_old_release, fact, run
 from tests.restoring import snapshot
 
 LABEL = "Docker"
@@ -200,6 +200,124 @@ class WithoutPython(InContainer):
         checked = self.inside("sh", "-c", f"cd /workspace/setup/releases/{self.release} && sha256sum -c checksums.txt")
         self.assertEqual(checked.code, 0, checked.text)
         self.assertEqual(len(re.findall(r": OK$", checked.text, re.MULTILINE)), len(Kit(self.persistent).releases()[0].checksums))
+
+
+class Update(InContainer):
+    """0.3.1 が入っているボリュームに 0.4.0 を加えて、行き来する。1から順に、続きとして行う。
+
+    0.3.1 は、基準コミットのソースと準備の処理で作る。Podと同じく、入口（restore.sh）も前の版のままにする。
+    """
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.root = Path(tempfile.mkdtemp(prefix="runpod-manager-restore-")).resolve()
+        cls.addClassCleanup(remove, cls.root)
+        cls.persistent = cls.root / "永続 領域"
+        cls.persistent.mkdir()
+        cls.container = ""
+        cls.addClassCleanup(cls.discard)
+        cls.old = add_old_release(cls.persistent, "linux-x86_64")
+        cls.kit = Kit(cls.persistent)
+        (cls.kit.models / "ダミー モデル.safetensors").write_bytes(b"model" * 1000)
+        (cls.kit.settings / "manager" / "appearance.json").write_text('{"theme": "dark"}', encoding="utf-8")
+        cls.before = snapshot(cls.persistent)
+        entry = (cls.kit.setup / "restore.sh").read_bytes()
+        cls.volume_id, cls.release = prepare(cls.persistent, ["linux-x86_64"], downloads=DOWNLOADS, offline=True)
+        (cls.kit.setup / "restore.sh").write_bytes(entry)
+        cls.after = snapshot(cls.persistent)
+        cls.launch({"/workspace": cls.persistent}, "sleep", "900")
+
+    def call(self, *words: str, entry: str = ENTRY) -> Result:
+        return self.inside(
+            "sh", entry, *words, "--persistent", "/workspace", "--temporary", "/opt/ai", "--volume-id", self.volume_id
+        )
+
+    def state(self) -> dict:
+        """動いている管理画面の状態。どちらの版のPythonからでも尋ねられる。"""
+        code = (
+            "import http.client as h, json\n"
+            "def ask(path):\n"
+            "    c = h.HTTPConnection('127.0.0.1', 8790, timeout=30); c.request('GET', path)\n"
+            "    return json.loads(c.getresponse().read())\n"
+            "print(json.dumps({**ask('/api/state'), 'version': ask('/api/meta')['version'], 'app': ask('/api/ping')['app']}))"
+        )
+        answer = self.inside("sh", "-c", f'set -- /opt/ai/versions/*/python/bin/python3; "$1" -I -c "{code}"')
+        self.assertEqual(answer.code, 0, answer.text)
+        return json.loads(answer.text)
+
+    def assert_old(self) -> None:
+        state = self.state()
+        self.assertEqual((state["version"], state["app"]), ("0.3.1", "runpod-manager-demo"))
+        self.assertIn("demo", state)
+        self.assertEqual(state["appearance"]["theme"], "dark")
+
+    def assert_new(self) -> None:
+        state = self.state()
+        self.assertEqual((state["version"], state["app"], state["mode"]), ("0.4.0", "runpod-manager-gemma", "gemma"))
+        self.assertNotIn("demo", state)
+        labels = {service["id"]: service["label"] for service in state["services"]}
+        self.assertEqual(labels.pop("chat"), "未導入")
+        self.assertEqual(set(labels.values()), {"未接続"})
+        self.assertEqual(state["appearance"]["theme"], "dark")
+
+    def test_1_new_release_is_added(self) -> None:
+        """第4回T11：新しい版は別の番号で加わり、前の版、設定、モデル、識別番号は1バイトも変わらない"""
+        self.assertEqual((self.old, self.release), ("0001-0.3.1", "0002-0.4.0"))
+        kept = {name: value for name, value in self.before.items() if name != "setup/README.md"}
+        self.assertEqual({name: self.after[name][1] for name in kept}, {name: value[1] for name, value in kept.items()})
+
+    def test_2_old_then_new(self) -> None:
+        """第4回T11：前の版で動いているところから、実モデル用の新しい版へ切り替わる。モデルがなければ「未導入」と表示する"""
+        done = self.call("start", "--release", self.old)
+        self.assertEqual(done.code, 0, done.text)
+        self.assert_old()
+        done = self.call("start", "--mode", "gemma")
+        self.assertEqual(done.code, 0, done.text)
+        self.assertIn("実モデル用。AIは起動していません（会話・画像認識：未導入）", done.text)
+        self.assert_new()
+
+    def test_3_back_and_forth(self) -> None:
+        """第4回T11：前の版には、切り替え（switch）でも、版を指定した起動でも戻れる。前の版には実モデル用の画面がないと伝える"""
+        done = self.call("switch", self.old)
+        self.assertEqual(done.code, 0, done.text)
+        fact(f"{LABEL}／前の版（0.3.1）への切り替え", f"{done.seconds:.1f}秒")
+        self.assert_old()
+        refused = self.call("switch", self.old, "--mode", "gemma")
+        self.assertEqual(refused.code, 1, refused.text)
+        for part in (self.old, "実モデル用", "--mode を付けずに", "のままです"):
+            self.assertIn(part, refused.text)
+        self.assert_old()
+        done = self.call("switch", self.release, "--mode", "gemma")
+        self.assertEqual(done.code, 0, done.text)
+        self.assert_new()
+        # 前の版に入っている、前の復元処理から戻しても、新しい管理画面を残さない
+        done = self.call("start", "--release", self.old)
+        self.assertEqual(done.code, 0, done.text)
+        self.assert_old()
+        listed = self.inside("sh", "-c", "for f in /proc/[0-9]*/exe; do readlink $f; done; true").text
+        self.assertNotIn(self.release, listed)
+
+    def test_4_model_command(self) -> None:
+        """第4回T11：モデルの点検は、Pythonのないコンテナーでも前の入口から動く。つながらなければ、理由を示して何も変えない"""
+        done = self.call("model", "--offline")
+        self.assertEqual(done.code, 0, done.text)
+        self.assertIn("gemma-4-31B-it-Q8_0.gguf　32,635,676,896 バイト", done.text)
+        self.assertIn("準備は、まだ終わっていません", done.text)
+        for words in (("model",), ("model", "fetch")):
+            done = self.call(*words, entry=f"/workspace/setup/releases/{self.release}/restore.sh")
+            self.assertEqual(done.code, 1, done.text)
+            for part in ("中止しました。", "に接続できません", "次の操作", "まだ使えません"):
+                self.assertIn(part, done.text)
+        done = self.call("model", "--release", self.old)
+        self.assertNotEqual(done.code, 0)
+
+    def test_5_stop(self) -> None:
+        """第4回T11：終了すると、どちらの版の処理も残らない。永続領域は、行き来の前後で変わらない"""
+        done = self.call("stop")
+        self.assertEqual(done.code, 0, done.text)
+        listed = self.inside("sh", "-c", "for f in /proc/[0-9]*/exe; do readlink $f; done; true").text
+        self.assertNotIn("/opt/ai/", listed)
+        self.assertEqual(snapshot(self.persistent), self.after, "永続領域が変わっています")
 
 
 class AtStartup(InContainer):

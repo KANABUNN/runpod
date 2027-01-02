@@ -1,7 +1,7 @@
 [project]
 name = "runpod-manager"
-version = "0.3.1"
-description = "Runpod 統合管理画面（ローカル試作版・実機未接続）"
+version = "0.4.0"
+description = "Runpod 統合管理画面（デモと、同じPodの中の会話AIへの接続）"
 readme = "README.md"
 requires-python = ">=3.12"
 # 外部パッケージは使わない。管理画面もテストも、Pythonの標準ライブラリだけで動く

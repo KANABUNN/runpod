@@ -22,7 +22,7 @@ CATALOG: tuple[AiSpec, ...] = (
         summary="日本語で会話する。画像の内容を説明してもらう。",
         model="Gemma 4 31B IT（Q8_0）",
         model_id="ggml-org/gemma-4-31B-it-GGUF",
-        runtime="llama-server ＋ Open WebUI",
+        runtime="llama-server（llama.cpp v1.2.0）",
         open_label="会話画面を開く",
         storage_gb=33.8,
     ),

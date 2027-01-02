@@ -11,6 +11,7 @@ from datetime import datetime
 
 from ..backend.simulated import SimulatedBackend
 from ..core.manager import Manager
+from ..modes import Mode
 from .clock import DemoClock
 
 # 予定の時刻がちょうど今のときに、必ず少しは進めるための幅（秒）
@@ -18,6 +19,8 @@ _MIN_STEP = 0.05
 
 
 class DemoRuntime:
+    mode = Mode.DEMO
+
     def __init__(
         self,
         *,
@@ -39,6 +42,9 @@ class DemoRuntime:
         self.backend = SimulatedBackend(self.clock)
         self.manager = Manager(self.backend, self.clock)
         self._last_real = self._real_time()
+
+    def close(self) -> None:
+        """終わらせるものはない。デモは、ほかのプログラムも接続も持たない。"""
 
     def sync(self) -> None:
         """前回からの実時間の分だけ進める。"""

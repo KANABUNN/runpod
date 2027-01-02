@@ -122,7 +122,7 @@ class StartingTwice(ServerTest):
 
     def test_other_version_is_not_opened(self) -> None:
         """別の版が同じ番号で動いていたら、その画面を開かずに、終了する方法を伝える"""
-        with mock.patch("runpod_manager.web.api.__version__", "0.1.0"):
+        with mock.patch("runpod_manager.web.base.__version__", "0.1.0"):
             code, shown, opened = self.start_again()
         self.assertEqual((code, opened), (1, False))
         self.assertIn("別の版（0.1.0）", shown)
